@@ -53,6 +53,15 @@ becoming active markup when the output is rendered by a Markdown engine with
 inline HTML enabled. Trusted workbooks that intentionally store markup can
 restore the old output with `{ escapeHtml: false }`. The standalone
 `documonster/markdown` formatter keeps its default of `false`.
+### XLSB reads can opt out of materializing styled blank cells
+
+`XlsbReadOptions` and the canonical `WorkbookReadOptions` now accept
+`blankCells: "skip"`. It skips value-less BIFF12 cells and otherwise-default
+rows, substantially reducing memory for workbooks with formatted blank tails.
+The option is additive and defaults to `"keep"`, so existing reads are
+unchanged. An unchanged loaded XLSB still writes byte-for-byte; after an edit,
+strict writing reports the skipped count unless `unsupported: "ignore"` opts
+into dropping the blank-cell formatting.
 
 ### `Pdf.fromExcel` now honors the worksheet's print settings (behavior change)
 
