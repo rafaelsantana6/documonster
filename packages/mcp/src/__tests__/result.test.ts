@@ -100,6 +100,12 @@ describe("escapeTableCell", () => {
     expect(escapeTableCell("a\r\nb\nc\rd")).toBe("a b c d");
   });
 
+  it("neutralizes raw HTML before returning a Markdown table cell", () => {
+    expect(escapeTableCell('<img src=x onerror="alert(1)">&')).toBe(
+      '&lt;img src=x onerror="alert(1)"&gt;&amp;'
+    );
+  });
+
   it("clips before escaping, so a limit never cuts an escape in half", () => {
     // Slicing the escaped form at 2 would yield `a\`, whose dangling backslash
     // escapes the closing delimiter instead of a character of content.

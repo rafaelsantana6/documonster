@@ -54,7 +54,12 @@ export function truncate(config: ServerConfig, text: string): string {
  */
 export function escapeTableCell(text: string, maxLength?: number): string {
   const clipped = maxLength === undefined ? text : text.slice(0, maxLength);
-  return clipped.replace(/[\\|]/g, "\\$&").replace(/\r\n|[\r\n]/g, " ");
+  return clipped
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[\\|]/g, "\\$&")
+    .replace(/\r\n|[\r\n]/g, " ");
 }
 
 /** Render a byte count for humans, e.g. `1.4 MiB`. */

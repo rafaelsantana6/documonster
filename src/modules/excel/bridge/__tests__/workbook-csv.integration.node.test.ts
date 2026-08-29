@@ -290,6 +290,29 @@ describe("Workbook", () => {
           expect(csv).toContain('"say ""hi"""');
         });
 
+        it("neutralizes CVE-2026-78209-class formula injection by default", () => {
+          const wb = Workbook.create();
+          const ws = Workbook.addWorksheet(wb, "Untrusted");
+          ["=1+1", "+SUM(A1:A2)", "-2+3", "@SUM(1,1)", "\t=CMD()"].forEach((value, index) =>
+            Cell.setValue(ws, index + 1, 1, value)
+          );
+
+          expect(writeCsv(wb)).toBe("'=1+1\n'+SUM(A1:A2)\n'-2+3\n\"'@SUM(1,1)\"\n'\t=CMD()");
+          expect(writeCsv(wb, { escapeFormulae: false })).toContain("=1+1");
+        });
+
+        it("keeps CSV neutralization after XLSX and XLSB reads", async () => {
+          const source = Workbook.create();
+          Cell.setValue(Workbook.addWorksheet(source, "Untrusted"), "A1", "=CMD()");
+
+          for (const format of ["xlsx", "xlsb"] as const) {
+            const bytes = await Workbook.toBuffer(source, { format });
+            const loaded = Workbook.create();
+            await Workbook.read(loaded, bytes, { format });
+            expect(writeCsv(loaded)).toBe("'=CMD()");
+          }
+        });
+
         it("should select worksheet by name", () => {
           const wb = Workbook.create();
           Cell.setValue(Workbook.addWorksheet(wb, "Sheet1"), "A1", "first");

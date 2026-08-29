@@ -222,6 +222,7 @@ export function writeMarkdown(workbook: Workbook, options?: MarkdownOptions): st
     padding: options?.padding,
     trailingNewline: options?.trailingNewline,
     escapeContent: options?.escapeContent,
+    escapeHtml: options?.escapeHtml ?? true,
     stringify
   });
 }

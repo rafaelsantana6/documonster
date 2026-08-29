@@ -91,6 +91,15 @@ function displayWidth(str: string): number {
   return width;
 }
 
+function escapeHtmlText(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function prepareCell(value: string, escapeContent: boolean, escapeHtml: boolean): string {
+  const safeValue = escapeHtml ? escapeHtmlText(value) : value;
+  return escapeContent ? escapeCell(safeValue) : convertNewlines(safeValue);
+}
+
 // =============================================================================
 // Internal Helpers
 // =============================================================================
@@ -253,6 +262,7 @@ export function formatMarkdown(
     padding = true,
     trailingNewline = true,
     escapeContent = true,
+    escapeHtml = false,
     stringify = defaultStringify
   } = options;
 
@@ -272,7 +282,7 @@ export function formatMarkdown(
 
   // Initialize widths from headers
   for (let i = 0; i < columnCount; i++) {
-    const h = escapeContent ? escapeCell(displayHeaders[i]) : convertNewlines(displayHeaders[i]);
+    const h = prepareCell(displayHeaders[i], escapeContent, escapeHtml);
     headerStrings[i] = h;
     widths[i] = padding ? Math.max(displayWidth(h), minWidths[i]) : Math.max(minWidths[i], 3);
   }
@@ -284,7 +294,7 @@ export function formatMarkdown(
     const cells: string[] = new Array(columnCount);
     for (let c = 0; c < columnCount; c++) {
       const raw = c < row.length ? stringify(row[c]) : "";
-      const cell = escapeContent ? escapeCell(raw) : convertNewlines(raw);
+      const cell = prepareCell(raw, escapeContent, escapeHtml);
       cells[c] = cell;
       if (padding) {
         const cellWidth = displayWidth(cell);

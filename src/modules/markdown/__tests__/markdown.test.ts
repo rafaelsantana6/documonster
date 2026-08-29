@@ -627,6 +627,15 @@ describe("formatMarkdown", () => {
       const result = formatMarkdown(["Value"], [["a | b"]], { escapeContent: false });
       expect(result).not.toContain("\\|");
     });
+
+    it("should encode raw HTML when enabled", () => {
+      const result = formatMarkdown(["<Header>"], [["<img src=x onerror=alert(1)>&"]], {
+        escapeHtml: true
+      });
+      expect(result).toContain("&lt;Header&gt;");
+      expect(result).toContain("&lt;img src=x onerror=alert(1)&gt;&amp;");
+      expect(result).not.toContain("<img");
+    });
   });
 
   describe("value stringification", () => {

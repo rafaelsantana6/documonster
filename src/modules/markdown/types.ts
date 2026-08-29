@@ -134,6 +134,13 @@ export interface MarkdownFormatOptions {
   escapeContent?: boolean;
 
   /**
+   * Encode `&`, `<`, and `>` so cell text cannot become raw HTML when the
+   * generated Markdown is rendered. Defaults to `false` in the generic
+   * Markdown formatter; Excel exports enable it by default.
+   */
+  escapeHtml?: boolean;
+
+  /**
    * Custom value-to-string converter.
    * Called for each cell value before formatting.
    * Return value is used as the cell text.
