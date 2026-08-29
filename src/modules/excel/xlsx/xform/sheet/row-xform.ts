@@ -8,6 +8,7 @@ import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface RowXformOptions {
   maxItems?: number;
+  onCell?: () => void;
 }
 
 /**
@@ -41,6 +42,7 @@ interface RowModel {
 
 class RowXform extends BaseXform<RowModel> {
   declare private maxItems?: number;
+  declare private onCell?: () => void;
   declare public map: Record<string, BaseXform>;
   declare public parser?: BaseXform;
   declare private numRowsSeen: number;
@@ -50,6 +52,7 @@ class RowXform extends BaseXform<RowModel> {
     super();
 
     this.maxItems = options && options.maxItems;
+    this.onCell = options?.onCell;
     this.map = {
       c: new CellXform()
     };
@@ -194,6 +197,7 @@ class RowXform extends BaseXform<RowModel> {
     if (this.parser) {
       if (!this.parser.parseClose(name)) {
         const cellModel = this.parser.model;
+        this.onCell?.();
         // If cell has address, extract column number from it
         // Otherwise, calculate address based on position
         if (cellModel.address) {

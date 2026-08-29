@@ -57,6 +57,54 @@ describe("XLSB IO", () => {
     );
   });
 
+  it("enforces ZIP resource limits for buffer and stream reads", async () => {
+    const source = Workbook.create();
+    Cell.setValue(Workbook.addWorksheet(source, "Data"), "A1", "bounded");
+    const bytes = await Xlsb.toBuffer(source, { zip: { reproducible: true } });
+    const resourceLimits = { maxInputSize: bytes.length - 1 };
+
+    await expect(Xlsb.read(Workbook.create(), bytes, { resourceLimits })).rejects.toMatchObject({
+      name: "XlsbParseError",
+      cause: {
+        name: "ZipResourceLimitError",
+        kind: "input-size"
+      }
+    });
+
+    await expect(
+      Xlsb.readStream(Workbook.create(), [bytes], { resourceLimits })
+    ).rejects.toMatchObject({
+      name: "ZipResourceLimitError",
+      kind: "input-size"
+    });
+  });
+
+  it("enforces the workbook-wide materialized cell budget", async () => {
+    const source = Workbook.create();
+    const sheet = Workbook.addWorksheet(source, "Cells");
+    Cell.setValue(sheet, "A1", "one");
+    Cell.setValue(sheet, "A2", "two");
+    const bytes = await Xlsb.toBuffer(source, { zip: { reproducible: true } });
+
+    await expect(
+      Xlsb.read(Workbook.create(), bytes, { resourceLimits: { maxCells: 1 } })
+    ).rejects.toThrow("Max cell count (1) exceeded");
+  });
+
+  it("enforces the shared-string allocation budget", async () => {
+    const source = Workbook.create();
+    const sheet = Workbook.addWorksheet(source, "Strings");
+    Cell.setValue(sheet, "A1", "one");
+    Cell.setValue(sheet, "A2", "two");
+    const bytes = await Xlsb.toBuffer(source, { zip: { reproducible: true } });
+
+    await expect(
+      Xlsb.read(Workbook.create(), bytes, {
+        resourceLimits: { maxSharedStrings: 1 }
+      })
+    ).rejects.toThrow("Max shared string count (1) exceeded");
+  });
+
   it("round-trips worksheet AutoFilter criteria through BIFF12 records", async () => {
     const workbook = Workbook.create();
     const sheet = Workbook.addWorksheet(workbook, "Filters", { autoFilter: "A1:G4" });

@@ -9,6 +9,7 @@
  * - loadFromFiles: Load from pre-extracted ZIP data
  */
 
+import { ZipResourceTracker } from "@archive/unzip/resource-limits";
 import { ZipParser } from "@archive/unzip/zip-parser";
 import type { ZipTimestampMode } from "@archive/zip-spec/timestamps";
 import { StreamingZip, ZipDeflateFile } from "@archive/zip/stream";
@@ -162,6 +163,11 @@ import {
   worksheetRelsPath,
   worksheetRelTarget
 } from "@excel/utils/ooxml-paths";
+import {
+  ExcelCellBudget,
+  resolveExcelReadResourceLimits,
+  type ExcelReadResourceLimits
+} from "@excel/utils/read-resource-limits";
 import { StreamBuf } from "@excel/utils/stream-buf";
 import { RelType } from "@excel/xlsx/rel-type";
 import type { ParsedExternalLink } from "@excel/xlsx/xform/book/external-link-xform";
@@ -558,13 +564,13 @@ export interface XlsxReadOptions {
   base64?: boolean;
   /**
    * Maximum number of rows to parse from each worksheet. Rows beyond this
-   * limit are silently skipped. Useful for previewing very large sheets
-   * without loading everything into memory.
+   * limit reject the workbook. Useful for bounding untrusted input without
+   * returning a silently truncated workbook.
    */
   maxRows?: number;
   /**
    * Maximum number of columns to parse from each worksheet. Columns beyond
-   * this limit are silently skipped. Useful for previewing very wide sheets.
+   * this limit reject the workbook.
    */
   maxCols?: number;
   /**
@@ -573,6 +579,8 @@ export interface XlsxReadOptions {
    * contain corrupted or unsupported elements you want to ignore.
    */
   ignoreNodes?: string[];
+  /** ZIP and decompression budgets used for untrusted workbook input. */
+  resourceLimits?: ExcelReadResourceLimits;
   /**
    * Forward-compatibility / subclass extension escape hatch. Unknown keys are
    * passed through to internal loaders; unrecognised keys are ignored.
@@ -699,6 +707,37 @@ interface ZipEntryLike {
   type: "Directory" | "File" | "Symlink";
   stream: IParseStream;
   drain: () => Promise<void>;
+}
+
+interface XlsxParseOptions extends XlsxOptions {
+  cellBudget: ExcelCellBudget;
+}
+
+function createXlsxParseOptions(options?: XlsxOptions): XlsxParseOptions {
+  const limits = resolveExcelReadResourceLimits(options?.resourceLimits);
+  return { ...options, cellBudget: new ExcelCellBudget(limits.maxCells) };
+}
+
+function validatePreExtractedFiles(
+  zipData: Record<string, Uint8Array>,
+  overrides?: ExcelReadResourceLimits
+): void {
+  const tracker = new ZipResourceTracker(resolveExcelReadResourceLimits(overrides));
+  for (const name of Object.keys(zipData)) {
+    const data = zipData[name];
+    if (!(data instanceof Uint8Array)) {
+      throw new XlsxParseError(name, "pre-extracted ZIP entries must contain Uint8Array data");
+    }
+    const directory = name.endsWith("/");
+    const budget = tracker.beginEntry({
+      path: name,
+      compressedSize: data.length,
+      uncompressedSize: data.length,
+      directory
+    });
+    budget.charge(data.length);
+    budget.finish();
+  }
 }
 
 /**
@@ -5118,25 +5157,50 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
    * Read workbook from a stream
    */
   async read(stream: IParseStream, options?: XlsxReadOptions): Promise<TWorkbook> {
-    // Collect all stream data into a single buffer
+    // The portable stream path buffers by design, so enforce the compressed
+    // input limit while chunks arrive rather than after allocating the whole
+    // attacker-controlled stream.
     const chunks: Uint8Array[] = [];
+    const tracker = new ZipResourceTracker(resolveExcelReadResourceLimits(options?.resourceLimits));
+    let inputSize = 0;
 
     await new Promise<void>((resolve, reject) => {
-      const onData = (chunk: Uint8Array) => {
-        chunks.push(chunk);
-      };
-
-      const onEnd = () => {
+      let settled = false;
+      const cleanup = () => {
         stream.off("data", onData);
         stream.off("end", onEnd);
         stream.off("error", onError);
+      };
+      const onData = (chunk: Uint8Array) => {
+        if (settled) {
+          return;
+        }
+        try {
+          inputSize += chunk.length;
+          tracker.assertInputSize(inputSize);
+          chunks.push(chunk);
+        } catch (error) {
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      };
+
+      const onEnd = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
         resolve();
       };
 
       const onError = (err: Error) => {
-        stream.off("data", onData);
-        stream.off("end", onEnd);
-        stream.off("error", onError);
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
         reject(err);
       };
 
@@ -5237,11 +5301,13 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
    * Internal: Load from Uint8Array buffer
    */
   protected async loadBuffer(buffer: Uint8Array, options?: XlsxReadOptions): Promise<TWorkbook> {
-    const parser = new ZipParser(buffer);
+    const parser = new ZipParser(buffer, {
+      resourceLimits: resolveExcelReadResourceLimits(options?.resourceLimits)
+    });
     const filesMap = await parser.extractAll();
 
     // Convert Map to Record for loadFromFiles
-    const allFiles: Record<string, Uint8Array> = {};
+    const allFiles = Object.create(null) as Record<string, Uint8Array>;
     for (const [path, content] of filesMap) {
       allFiles[path] = content;
     }
@@ -5262,49 +5328,49 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
   private createEmptyModel(): any {
     return {
       worksheets: [],
-      worksheetHash: {},
+      worksheetHash: Object.create(null),
       worksheetRels: [],
-      themes: {},
+      themes: Object.create(null),
       media: [],
-      mediaIndex: {},
-      drawings: {},
-      drawingRels: {},
-      comments: {},
-      tables: {},
-      vmlDrawings: {},
-      vmlDrawingHF: {},
-      vmlDrawingHFRels: {},
-      pivotTables: {},
-      pivotTableRels: {},
-      pivotCacheDefinitions: {},
-      pivotCacheRecords: {},
+      mediaIndex: Object.create(null),
+      drawings: Object.create(null),
+      drawingRels: Object.create(null),
+      comments: Object.create(null),
+      tables: Object.create(null),
+      vmlDrawings: Object.create(null),
+      vmlDrawingHF: Object.create(null),
+      vmlDrawingHFRels: Object.create(null),
+      pivotTables: Object.create(null),
+      pivotTableRels: Object.create(null),
+      pivotCacheDefinitions: Object.create(null),
+      pivotCacheRecords: Object.create(null),
       // Parsed chart entries keyed by chart number
-      chartEntries: {} as Record<number, any>,
+      chartEntries: Object.create(null) as Record<number, any>,
       // Parsed chart rels keyed by chart number
-      chartRels: {} as Record<number, any>,
+      chartRels: Object.create(null) as Record<number, any>,
       // Raw chart style bytes keyed by style number
-      chartStyles: {} as Record<number, Uint8Array>,
+      chartStyles: Object.create(null) as Record<number, Uint8Array>,
       // Raw chart colors bytes keyed by colors number
-      chartColors: {} as Record<number, Uint8Array>,
-      chartExStyles: {} as Record<number, Uint8Array>,
-      chartExColors: {} as Record<number, Uint8Array>,
+      chartColors: Object.create(null) as Record<number, Uint8Array>,
+      chartExStyles: Object.create(null) as Record<number, Uint8Array>,
+      chartExColors: Object.create(null) as Record<number, Uint8Array>,
       // Raw chartEx entries (Office 2016+ extended charts) keyed by chartEx number
-      chartExEntries: {} as Record<number, Uint8Array>,
+      chartExEntries: Object.create(null) as Record<number, Uint8Array>,
       // Parsed chartEx rels keyed by chartEx number
-      chartExRels: {} as Record<number, any[]>,
+      chartExRels: Object.create(null) as Record<number, any[]>,
       // Structured chartEx entries (built via addChartEx) keyed by chartEx number
-      chartExStructuredEntries: {} as Record<number, ChartExEntry>,
+      chartExStructuredEntries: Object.create(null) as Record<number, ChartExEntry>,
       // External workbook links — parsed from xl/externalLinks/externalLinkN.xml
       // during _processDefaultEntry, then reconciled into a dense
       // ExternalLinkModel[] by reconcile() using workbookRels + <externalReferences>.
-      externalLinksByIndex: {} as Record<number, ParsedExternalLink>,
+      externalLinksByIndex: Object.create(null) as Record<number, ParsedExternalLink>,
       // Raw rels from each externalLinkN.rels file, keyed by index.
       // Contains the actual Target path (e.g. "测试.xlsx", "file:///...")
       // and TargetMode ("External" / "Internal").
-      externalLinkRelsByIndex: {} as Record<number, ExternalLinkRelsEntry[]>,
+      externalLinkRelsByIndex: Object.create(null) as Record<number, ExternalLinkRelsEntry[]>,
       // Chartsheets keyed by sheet number
-      chartsheets: {} as Record<number, any>,
-      chartsheetRels: {} as Record<number, any[]>
+      chartsheets: Object.create(null) as Record<number, any>,
+      chartsheetRels: Object.create(null) as Record<number, any[]>
     };
   }
 
@@ -5338,7 +5404,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     stream: IParseStream,
     model: any,
     entryName: string,
-    options?: XlsxOptions
+    options?: XlsxParseOptions
   ): Promise<boolean> {
     const sheetNo = getWorksheetNoFromWorksheetPath(entryName);
     if (sheetNo !== undefined) {
@@ -5371,7 +5437,10 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
         return true;
       }
       case OOXML_PATHS.xlSharedStrings:
-        model.sharedStrings = new SharedStringsXform();
+        model.sharedStrings = new SharedStringsXform(
+          undefined,
+          resolveExcelReadResourceLimits(options?.resourceLimits).maxSharedStrings
+        );
         await model.sharedStrings.parseStream(stream);
         return true;
       case OOXML_PATHS.xlWorkbookRels:
@@ -5479,6 +5548,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     options?: XlsxOptions
   ): Promise<TWorkbook> {
     const model: any = this.createEmptyModel();
+    const parseOptions = createXlsxParseOptions(options);
 
     for await (const entry of entries) {
       let drained = false;
@@ -5499,7 +5569,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
       const stream = entry.stream;
 
       try {
-        const handled = await this._processKnownEntry(stream, model, entryName, options);
+        const handled = await this._processKnownEntry(stream, model, entryName, parseOptions);
         if (!handled) {
           const defaultHandled = await this._processDefaultEntry(stream, model, entryName);
           if (!defaultHandled) {
@@ -5519,7 +5589,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
       }
     }
 
-    await this.reconcile(model, options);
+    await this.reconcile(model, parseOptions);
     setWorkbookModel(this.workbook, model);
     return this.workbook;
   }
@@ -5678,7 +5748,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
           drawingOptions.rels = drawingRel.reduce((o: any, rel: any) => {
             o[rel.Id] = rel;
             return o;
-          }, {});
+          }, Object.create(null));
           (drawing.anchors ?? []).forEach((anchor: any) => {
             const hyperlinks = anchor.picture && anchor.picture.hyperlinks;
             if (hyperlinks && drawingOptions.rels[hyperlinks.rId]) {
@@ -5698,7 +5768,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
       if (!drawingRel) {
         return;
       }
-      const relMap: Record<string, any> = {};
+      const relMap = Object.create(null) as Record<string, any>;
       for (const rel of drawingRel) {
         relMap[rel.Id] = rel;
       }
@@ -6266,7 +6336,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     stream: IParseStream,
     model: any,
     sheetNo: number,
-    options: XlsxOptions | undefined,
+    options: XlsxParseOptions | undefined,
     path: string
   ): Promise<void> {
     const xform = new WorkSheetXform(options);
@@ -6611,7 +6681,9 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     options?: XlsxReadOptions
   ): Promise<TWorkbook> {
     this.workbook.sourceFilePath = undefined;
+    validatePreExtractedFiles(zipData, options?.resourceLimits);
     const model: any = this.createEmptyModel();
+    const parseOptions = createXlsxParseOptions(options);
 
     const entries = Object.keys(zipData).map(name => ({
       name,
@@ -6629,14 +6701,14 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
           ? this.createBinaryStream(entry.data)
           : this.createTextStream(this.bufferToString(entry.data));
 
-        const handled = await this._processKnownEntry(stream, model, entryName, options);
+        const handled = await this._processKnownEntry(stream, model, entryName, parseOptions);
         if (!handled) {
           await this._processDefaultEntry(stream, model, entryName, entry.data);
         }
       }
     }
 
-    await this.reconcile(model, options);
+    await this.reconcile(model, parseOptions);
     setWorkbookModel(this.workbook, model);
     return this.workbook;
   }

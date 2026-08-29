@@ -1,3 +1,4 @@
+import { MaxItemsExceededError } from "@excel/errors";
 import type { CellRichTextValue, Font } from "@excel/types";
 import {
   createBinaryWriter,
@@ -45,7 +46,8 @@ export function addSharedString(table: XlsbSharedStrings, value: XlsbSharedStrin
 
 export function parseSharedStrings(
   bytes: Uint8Array,
-  fonts: readonly Partial<Font>[] = []
+  fonts: readonly Partial<Font>[] = [],
+  maxItems = Number.POSITIVE_INFINITY
 ): XlsbSharedStringTable {
   const values: XlsbSharedStringValue[] = [];
   const unsupportedRecordTypes = new Set<number>();
@@ -64,6 +66,9 @@ export function parseSharedStrings(
     if (record.type !== XlsbRecordType.SstItem) {
       unsupportedRecordTypes.add(record.type);
       continue;
+    }
+    if (values.length >= maxItems) {
+      throw new MaxItemsExceededError("shared string", maxItems);
     }
     const parsed = parseXlsbRichString(
       new XlsbBinaryReader(record.data, "BrtSSTItem"),

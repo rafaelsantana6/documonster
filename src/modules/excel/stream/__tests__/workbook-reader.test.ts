@@ -115,6 +115,66 @@ describe("WorkbookReader", () => {
     });
   });
 
+  describe("resource limits", () => {
+    it("rejects compressed input over the configured budget", async () => {
+      const buffer = await buildXlsxBuffer(wb => {
+        Cell.setValue(Workbook.addWorksheet(wb, "Sheet1"), "A1", "hello");
+      });
+      const reader = new WorkbookReader(buffer, {
+        worksheets: "emit",
+        resourceLimits: { maxInputSize: buffer.length - 1 }
+      });
+
+      await expect(async () => {
+        for await (const worksheet of reader) {
+          for await (const _row of worksheet) {
+            // Drain the reader so all resource checks execute.
+          }
+        }
+      }).rejects.toThrow(/input-size/i);
+    });
+
+    it("shares the cell budget across streamed worksheets", async () => {
+      const buffer = await buildXlsxBuffer(wb => {
+        Cell.setValue(Workbook.addWorksheet(wb, "First"), "A1", 1);
+        Cell.setValue(Workbook.addWorksheet(wb, "Second"), "A1", 2);
+      });
+      const reader = new WorkbookReader(buffer, {
+        worksheets: "emit",
+        resourceLimits: { maxCells: 1 }
+      });
+
+      await expect(async () => {
+        for await (const worksheet of reader) {
+          for await (const _row of worksheet) {
+            // Drain the reader so the workbook-wide budget is charged.
+          }
+        }
+      }).rejects.toThrow(/cell.*1/i);
+    });
+
+    it("bounds cached shared strings", async () => {
+      const buffer = await buildXlsxBuffer(wb => {
+        const worksheet = Workbook.addWorksheet(wb, "Sheet1");
+        Cell.setValue(worksheet, "A1", "first");
+        Cell.setValue(worksheet, "A2", "second");
+      });
+      const reader = new WorkbookReader(buffer, {
+        worksheets: "emit",
+        sharedStrings: "cache",
+        resourceLimits: { maxSharedStrings: 1 }
+      });
+
+      await expect(async () => {
+        for await (const worksheet of reader) {
+          for await (const _row of worksheet) {
+            // Drain the reader so the shared-string table is parsed.
+          }
+        }
+      }).rejects.toThrow(/shared string.*1/i);
+    });
+  });
+
   // ===========================================================================
   // Async Iterator API
   // ===========================================================================

@@ -1,6 +1,7 @@
 /** Cross-platform XLSB IO primitives used by the public `Xlsb` surface. */
 import type { ArchiveSink } from "@archive/io/archive-sink";
 import type { WorkbookData } from "@excel/core/workbook-core";
+import { resolveExcelReadResourceLimits } from "@excel/utils/read-resource-limits";
 import {
   collectXlsbInput,
   pipeXlsb,
@@ -41,7 +42,8 @@ export async function readStream(
   stream: XlsbInputStream,
   options?: XlsbReadOptions
 ): Promise<WorkbookData> {
-  return readXlsb(workbook, await collectXlsbInput(stream), options);
+  const limits = resolveExcelReadResourceLimits(options?.resourceLimits);
+  return readXlsb(workbook, await collectXlsbInput(stream, limits.maxInputSize), options);
 }
 
 /** Write an XLSB package to an archive sink while respecting backpressure. */

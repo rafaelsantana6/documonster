@@ -1,3 +1,4 @@
+import { ZipResourceLimitError } from "@archive/core/errors";
 import type { ArchiveSink } from "@archive/io/archive-sink";
 import { pipeIterableToSink } from "@archive/io/archive-sink";
 import { ZipParser } from "@archive/unzip/zip-parser";
@@ -13,6 +14,11 @@ import {
 } from "@excel/core/workbook.browser";
 import { ExcelNotSupportedError, XlsbParseError } from "@excel/errors";
 import type { WorksheetState } from "@excel/types";
+import {
+  ExcelCellBudget,
+  resolveExcelReadResourceLimits,
+  type ExcelReadResourceLimits
+} from "@excel/utils/read-resource-limits";
 import {
   applyCommentsToWorksheet,
   collectWorksheetComments,
@@ -50,6 +56,8 @@ import { parseXml, findChildren, attr, textContent } from "@xml/dom";
 export interface XlsbReadOptions extends XlsbWorksheetReadOptions {
   /** Interpret string input as base64-encoded XLSB bytes. */
   base64?: boolean;
+  /** ZIP and decompression budgets used for untrusted workbook input. */
+  resourceLimits?: ExcelReadResourceLimits;
 }
 
 /** Controls XLSB fidelity checks and ZIP package generation. */
@@ -104,7 +112,9 @@ export async function readXlsb(
   const bytes = normalizeInput(input, options);
   let files: Map<string, Uint8Array>;
   try {
-    files = await new ZipParser(bytes).extractAll();
+    files = await new ZipParser(bytes, {
+      resourceLimits: resolveExcelReadResourceLimits(options.resourceLimits)
+    }).extractAll();
   } catch (cause) {
     throw new XlsbParseError("XLSB package", "the input is not a valid ZIP package", { cause });
   }
@@ -134,7 +144,11 @@ export async function readXlsb(
   const actualSharedStringsPath = sharedStringsPart?.path ?? sharedStringsPath;
   const sharedStringsBytes = sharedStringsPart?.data;
   const sharedStringTable = sharedStringsBytes
-    ? parseSharedStrings(sharedStringsBytes, styleTable.fonts)
+    ? parseSharedStrings(
+        sharedStringsBytes,
+        styleTable.fonts,
+        resolveExcelReadResourceLimits(options.resourceLimits).maxSharedStrings
+      )
     : { values: [], hasUnsupportedFormatting: false, unsupportedRecordTypes: [] };
   const sharedStrings = sharedStringTable.values;
   const sheetNames = workbookPart.sheets.map(sheet => sheet.name);
@@ -145,6 +159,9 @@ export async function readXlsb(
   };
   const discoveredTables = new Map<number, DiscoveredTablePart[]>();
   const formulaTables: NonNullable<XlsbFormulaContext["tables"]>[number][] = [];
+  const cellBudget = new ExcelCellBudget(
+    resolveExcelReadResourceLimits(options.resourceLimits).maxCells
+  );
   for (const [sheetOrder, descriptor] of workbookPart.sheets.entries()) {
     const relation = relationshipById.get(descriptor.relationId);
     if (!relation?.type.endsWith("/worksheet")) {
@@ -304,7 +321,8 @@ export async function readXlsb(
       workbookPart.date1904,
       { ...baseFormulaContext, currentSheetIndex: sheetOrder, tables: formulaTables },
       options,
-      { hyperlinkTargets }
+      { hyperlinkTargets },
+      cellBudget
     );
     cachedFormulaCount += result.cachedFormulaCount;
     unsupportedRecords.push(
@@ -421,7 +439,8 @@ export async function pipeXlsb(
 }
 
 export async function collectXlsbInput(
-  input: AsyncIterable<Uint8Array> | Iterable<Uint8Array>
+  input: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  maxBytes = Number.POSITIVE_INFINITY
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -429,6 +448,9 @@ export async function collectXlsbInput(
     const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
     chunks.push(bytes);
     length += bytes.length;
+    if (length > maxBytes) {
+      throw new ZipResourceLimitError("input-size", "XLSB stream", maxBytes, length);
+    }
   }
   return concatUint8Arrays(chunks, length);
 }

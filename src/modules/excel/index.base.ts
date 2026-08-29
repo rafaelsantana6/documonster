@@ -296,6 +296,7 @@ export type {
   WorkbookStreamOptions
 } from "@excel/core/xlsx-io";
 export type { XlsxReadable, XlsxWritable } from "@excel/core/xlsx-io-types";
+export type { ExcelReadResourceLimits } from "@excel/utils/read-resource-limits";
 export type { XlsxStreamOptions } from "@excel/core/xlsx-stream";
 export type {
   ExternalLinkCachedSheet,

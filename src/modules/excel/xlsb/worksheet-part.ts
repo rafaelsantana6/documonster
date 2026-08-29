@@ -24,6 +24,7 @@ import type {
 } from "@excel/types";
 import { decodeRange } from "@excel/utils/address";
 import { colCache } from "@excel/utils/col-cache";
+import type { ExcelCellBudget } from "@excel/utils/read-resource-limits";
 import {
   autoFilterCriteriaFromColumns,
   parseAutoFilterColumns,
@@ -154,7 +155,8 @@ export function parseWorksheetPart(
   date1904: boolean,
   formulaContext: XlsbFormulaContext,
   options: XlsbWorksheetReadOptions = {},
-  relationships: XlsbWorksheetRelationships = {}
+  relationships: XlsbWorksheetRelationships = {},
+  cellBudget?: ExcelCellBudget
 ): XlsbWorksheetParseResult {
   const autoFilterColumns = parseAutoFilterColumns(bytes);
   let currentRow = -1;
@@ -346,7 +348,8 @@ export function parseWorksheetPart(
       date1904,
       formulaContext,
       options,
-      formulaGroups
+      formulaGroups,
+      cellBudget
     );
     pendingFormula = parsedCell.pendingFormula;
     if (parsedCell.cachedFormula) {
@@ -927,7 +930,8 @@ function parseCell(
   date1904: boolean,
   formulaContext: XlsbFormulaContext,
   options: XlsbWorksheetReadOptions,
-  formulaGroups: readonly ParsedFormulaGroup[]
+  formulaGroups: readonly ParsedFormulaGroup[],
+  cellBudget?: ExcelCellBudget
 ): ParsedCellResult {
   const reader = new XlsbBinaryReader(data, `cell record ${recordType}`);
   const columnIndex = reader.u32();
@@ -936,6 +940,8 @@ function parseCell(
   if (options.maxCols !== undefined && columnIndex >= options.maxCols) {
     return { cachedFormula: false };
   }
+
+  cellBudget?.consume();
 
   const style = styleTable.styles[styleIndex] ?? {};
   const cell = getCell(worksheet, rowIndex + 1, columnIndex + 1);

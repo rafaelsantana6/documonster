@@ -6,9 +6,9 @@ declare const Documonster: any;
 // browser-setup `beforeAll` (src/test/browser/setup.ts), which runs before
 // this file's `beforeAll`. Bind the namespaces lazily — destructuring at
 // module top-level would run at import time, before the global exists.
-let Workbook: any, Worksheet: any, Cell: any, Column: any, Image: any;
+let Workbook: any, Worksheet: any, Cell: any, Column: any, Image: any, Stream: any;
 beforeAll(() => {
-  ({ Workbook, Worksheet, Cell, Column, Image } = Documonster.Excel);
+  ({ Workbook, Worksheet, Cell, Column, Image, Stream } = Documonster.Excel);
 });
 
 describe("Documonster.Excel Browser Tests", () => {
@@ -28,6 +28,55 @@ describe("Documonster.Excel Browser Tests", () => {
     expect(ws2).toBeTruthy();
     expect(Cell.getValue(ws2!, "A1")).toEqual("Hello, World!");
     expect(Cell.getValue(ws2!, "A2")).toEqual(7);
+  });
+
+  it("should stop buffering a streamed XLSX at the compressed input limit", async () => {
+    const listeners = new Map<string, Set<(...args: any[]) => void>>();
+    const stream = {
+      on(event: string, listener: (...args: any[]) => void) {
+        const eventListeners = listeners.get(event) ?? new Set();
+        eventListeners.add(listener);
+        listeners.set(event, eventListeners);
+        return this;
+      },
+      off(event: string, listener: (...args: any[]) => void) {
+        listeners.get(event)?.delete(listener);
+        return this;
+      },
+      emit(event: string, ...args: any[]) {
+        for (const listener of listeners.get(event) ?? []) {
+          listener(...args);
+        }
+      }
+    };
+
+    const reading = Workbook.readStream(Workbook.create(), stream, {
+      resourceLimits: { maxInputSize: 4 }
+    });
+    stream.emit("data", new Uint8Array(5));
+
+    await expect(reading).rejects.toMatchObject({
+      name: "ZipResourceLimitError",
+      kind: "input-size"
+    });
+  });
+
+  it("should enforce resource limits in the browser streaming workbook reader", async () => {
+    const wb = Workbook.create();
+    Cell.setValue(Workbook.addWorksheet(wb, "Sheet1"), "A1", "hello");
+    const buffer = await Workbook.toBuffer(wb);
+    const reader = new Stream.WorkbookReader(buffer, {
+      worksheets: "emit",
+      resourceLimits: { maxInputSize: buffer.length - 1 }
+    });
+
+    await expect(async () => {
+      for await (const worksheet of reader) {
+        for await (const _row of worksheet) {
+          // Drain the reader so the input budget is evaluated.
+        }
+      }
+    }).rejects.toMatchObject({ name: "ZipResourceLimitError", kind: "input-size" });
   });
 
   it("should read and write xlsx via base64 buffer", async () => {

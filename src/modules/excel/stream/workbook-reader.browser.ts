@@ -11,7 +11,7 @@
 
 import { createParse } from "@archive/unzip/stream";
 import type { ZipEntry } from "@archive/unzip/stream";
-import { ExcelFileError } from "@excel/errors";
+import { ExcelFileError, MaxItemsExceededError } from "@excel/errors";
 import type { Hyperlink } from "@excel/stream/hyperlink-reader";
 import { HyperlinkReader } from "@excel/stream/hyperlink-reader";
 import { WorksheetReader } from "@excel/stream/worksheet-reader";
@@ -32,6 +32,11 @@ import {
   OOXML_PATHS,
   worksheetRelTarget
 } from "@excel/utils/ooxml-paths";
+import {
+  ExcelCellBudget,
+  resolveExcelReadResourceLimits,
+  type ExcelReadResourceLimits
+} from "@excel/utils/read-resource-limits";
 import type { SharedStringValue } from "@excel/utils/shared-strings";
 import { WorkbookXform } from "@excel/xlsx/xform/book/workbook-xform";
 import { MetadataXform } from "@excel/xlsx/xform/core/metadata-xform";
@@ -150,6 +155,8 @@ export interface WorkbookReaderOptions {
    * @default 256MB (268435456)
    */
   maxBufferedWorksheetBytes?: number;
+  /** ZIP, decompression, cell, and shared-string budgets for untrusted XLSX input. */
+  resourceLimits?: ExcelReadResourceLimits;
 }
 
 /** Constructor type for WorksheetReader/HyperlinkReader */
@@ -187,6 +194,7 @@ export abstract class WorkbookReaderBase<
     hyperlinks: "cache" | "emit" | "ignore";
     styles: "cache" | "ignore";
     entries: "emit" | "ignore";
+    resourceLimits: Required<ExcelReadResourceLimits>;
   };
   styles: StylesXform;
   stream?: Readable;
@@ -194,6 +202,7 @@ export abstract class WorkbookReaderBase<
   workbookRels?: WorkbookRelationship[];
   properties?: WorkbookPropertiesXform;
   model?: WorkbookModel;
+  cellBudget: ExcelCellBudget;
 
   /** Whether xl/metadata.xml contains XLDAPR dynamic array metadata */
   hasDynamicArrayMetadata = false;
@@ -237,6 +246,8 @@ export abstract class WorkbookReaderBase<
     this.WorksheetReaderClass = WorksheetReaderClass;
     this.HyperlinkReaderClass = HyperlinkReaderClass;
     this._maxBufferedBytes = options.maxBufferedWorksheetBytes ?? 256 * 1024 * 1024;
+    const resourceLimits = resolveExcelReadResourceLimits(options.resourceLimits);
+    this.cellBudget = new ExcelCellBudget(resourceLimits.maxCells);
 
     this.options = {
       worksheets: "emit",
@@ -244,7 +255,8 @@ export abstract class WorkbookReaderBase<
       hyperlinks: "ignore",
       styles: "ignore",
       entries: "ignore",
-      ...options
+      ...options,
+      resourceLimits
     };
 
     this.styles = new StylesXform();
@@ -372,8 +384,12 @@ export abstract class WorkbookReaderBase<
     options?: WorkbookReaderOptions
   ): AsyncIterableIterator<ParseEvent<TWorksheetReader, THyperlinkReader>> {
     if (options) {
-      this.options = options as typeof this.options;
+      const resourceLimits = resolveExcelReadResourceLimits(options.resourceLimits);
+      this.options = { ...this.options, ...options, resourceLimits };
+      this._maxBufferedBytes = options.maxBufferedWorksheetBytes ?? this._maxBufferedBytes;
     }
+    this.cellBudget = new ExcelCellBudget(this.options.resourceLimits.maxCells);
+    this._totalBufferedBytes = 0;
     const stream = (this.stream = this._getStream(input || this.input));
     const waitingWorksheets: TWaitingWorksheet[] = [];
 
@@ -539,6 +555,12 @@ export abstract class WorkbookReaderBase<
             }
             break;
           case "si":
+            if (sharedStrings.length >= this.options.resourceLimits.maxSharedStrings) {
+              throw new MaxItemsExceededError(
+                "shared string",
+                this.options.resourceLimits.maxSharedStrings
+              );
+            }
             sharedStrings.push(richText.length ? { richText } : (text ?? ""));
             richText = [];
             font = null;
@@ -646,6 +668,12 @@ export abstract class WorkbookReaderBase<
           }
           break;
         case "si":
+          if (index >= this.options.resourceLimits.maxSharedStrings) {
+            throw new MaxItemsExceededError(
+              "shared string",
+              this.options.resourceLimits.maxSharedStrings
+            );
+          }
           pendingEmits.push({
             index: index++,
             text: richText.length ? { richText } : (text ?? "")
@@ -763,7 +791,10 @@ export abstract class WorkbookReaderBase<
   protected async *_parseEntries(
     stream: Readable
   ): AsyncIterableIterator<ParseEvent<TWorksheetReader, THyperlinkReader> | WaitingWorksheetEntry> {
-    const zip = createParse({ forceStream: true });
+    const zip = createParse({
+      forceStream: true,
+      resourceLimits: this.options.resourceLimits
+    });
     // Bidirectional error propagation, guarded against re-entry: each side
     // marks itself "settled" before forwarding so the partner's destroy/emit
     // doesn't bounce the error back into an infinite loop.

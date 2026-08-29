@@ -1,4 +1,4 @@
-import { XlsxParseError } from "@excel/errors";
+import { MaxItemsExceededError, XlsxParseError } from "@excel/errors";
 import type { SharedStringValue } from "@excel/utils/shared-strings";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { SharedStringXform } from "@excel/xlsx/xform/strings/shared-string-xform";
@@ -16,8 +16,9 @@ class SharedStringsXform extends BaseXform<SharedStringsModel> {
   declare public parser?: BaseXform;
   declare private _sharedStringXform?: SharedStringXform;
   declare private _values?: SharedStringsModel;
+  declare private maxItems?: number;
 
-  constructor(model?: SharedStringsModel) {
+  constructor(model?: SharedStringsModel, maxItems?: number) {
     super();
 
     this.model = model || {
@@ -26,6 +27,7 @@ class SharedStringsXform extends BaseXform<SharedStringsModel> {
     };
     this.hash = Object.create(null);
     this.rich = Object.create(null);
+    this.maxItems = maxItems;
   }
 
   get sharedStringXform(): SharedStringXform {
@@ -128,6 +130,9 @@ class SharedStringsXform extends BaseXform<SharedStringsModel> {
   parseClose(name: string): boolean {
     if (this.parser) {
       if (!this.parser.parseClose(name)) {
+        if (this.maxItems && this.model!.values.length >= this.maxItems) {
+          throw new MaxItemsExceededError("shared string", this.maxItems);
+        }
         this.model!.values.push(this.parser.model as SharedStringValue);
         this.model!.count++;
         this.parser = undefined;

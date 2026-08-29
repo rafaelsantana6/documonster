@@ -81,6 +81,7 @@ export interface WorksheetReaderWorkbook {
   properties?: { model?: { date1904?: boolean } };
   dynamicArrayCmIndices?: Set<number>;
   hasDynamicArrayMetadata?: boolean;
+  cellBudget?: { consume(): void };
 }
 
 export interface WorksheetReaderOptions {
@@ -399,6 +400,7 @@ class WorksheetReader extends EventEmitter {
 
           case "c":
             if (row && c) {
+              this.workbook.cellBudget?.consume();
               const address = colCache.decodeAddress(c.ref);
               const cell = rowGetCell(row, address.col);
               if (c.s !== undefined) {

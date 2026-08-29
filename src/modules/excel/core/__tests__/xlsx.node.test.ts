@@ -437,6 +437,55 @@ describe("XLSX", () => {
       expect(Cell.getValue(Workbook.getWorksheet(wb, "Sheet1")!, "A1")).toBe("hello");
     });
 
+    it("enforces compressed input limits for buffer and stream reads", async () => {
+      const buffer = await buildMinimalXlsx();
+      const limits = { maxInputSize: buffer.length - 1 };
+
+      await expect(
+        Workbook.read(Workbook.create(), buffer, { resourceLimits: limits })
+      ).rejects.toMatchObject({
+        name: "ZipResourceLimitError",
+        kind: "input-size"
+      });
+
+      const input = new PassThrough();
+      input.end(buffer);
+      await expect(
+        Workbook.readStream(Workbook.create(), input, { resourceLimits: limits })
+      ).rejects.toMatchObject({
+        name: "ZipResourceLimitError",
+        kind: "input-size"
+      });
+    });
+
+    it("enforces the workbook-wide materialized cell budget", async () => {
+      const source = Workbook.create();
+      const sheet = Workbook.addWorksheet(source, "Cells");
+      Cell.setValue(sheet, "A1", "one");
+      Cell.setValue(sheet, "A2", "two");
+      const buffer = await Workbook.toBuffer(source);
+
+      await expect(
+        Workbook.read(Workbook.create(), buffer, {
+          resourceLimits: { maxCells: 1 }
+        })
+      ).rejects.toThrow("Max cell count (1) exceeded");
+    });
+
+    it("enforces the shared-string allocation budget", async () => {
+      const source = Workbook.create();
+      const sheet = Workbook.addWorksheet(source, "Strings");
+      Cell.setValue(sheet, "A1", "one");
+      Cell.setValue(sheet, "A2", "two");
+      const buffer = await Workbook.toBuffer(source);
+
+      await expect(
+        Workbook.read(Workbook.create(), buffer, {
+          resourceLimits: { maxSharedStrings: 1 }
+        })
+      ).rejects.toThrow("Max shared string count (1) exceeded");
+    });
+
     it("read() from stream matches load() from buffer", async () => {
       const buffer = await buildRichXlsx();
 

@@ -26,6 +26,7 @@ import type { ZipEntry } from "@archive/unzip/stream";
 import { Parse } from "@archive/unzip/stream";
 import type { Workbook } from "@excel/core/workbook";
 import { ExcelFileError } from "@excel/errors";
+import { resolveExcelReadResourceLimits } from "@excel/utils/read-resource-limits";
 import type { XlsxReadOptions, XlsxWriteOptions } from "@excel/xlsx/xlsx.browser";
 import { XLSX as XLSXBase } from "@excel/xlsx/xlsx.browser";
 import { Writable, pipeline } from "@stream";
@@ -99,7 +100,9 @@ class XLSX extends XLSXBase<Workbook> {
   // ==========================================================================
 
   override async read(stream: ReadableLike, options?: XlsxReadOptions): Promise<Workbook> {
-    const parser = new Parse();
+    const parser = new Parse({
+      resourceLimits: resolveExcelReadResourceLimits(options?.resourceLimits)
+    });
 
     const swallowError = () => {
       // Prevent unhandled 'error' events from crashing the process.

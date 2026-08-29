@@ -20,6 +20,7 @@ import {
   vmlDrawingRelTargetFromWorksheet,
   vmlDrawingHFRelTargetFromWorksheet
 } from "@excel/utils/ooxml-paths";
+import type { ExcelCellBudget } from "@excel/utils/read-resource-limits";
 import { RelType } from "@excel/xlsx/rel-type";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { RelationshipModel } from "@excel/xlsx/xform/core/relationship-xform";
@@ -158,10 +159,15 @@ class WorkSheetXform extends BaseXform {
     "mc:Ignorable": "x14ac"
   };
 
-  constructor(options?: { maxRows?: number; maxCols?: number; ignoreNodes?: string[] }) {
+  constructor(options?: {
+    maxRows?: number;
+    maxCols?: number;
+    ignoreNodes?: string[];
+    cellBudget?: ExcelCellBudget;
+  }) {
     super();
 
-    const { maxRows, maxCols, ignoreNodes } = options || {};
+    const { maxRows, maxCols, ignoreNodes, cellBudget } = options || {};
 
     this.ignoreNodes = ignoreNodes ?? [];
 
@@ -179,7 +185,7 @@ class WorkSheetXform extends BaseXform {
         tag: "sheetData",
         count: false,
         empty: true,
-        childXform: new RowXform({ maxItems: maxCols }),
+        childXform: new RowXform({ maxItems: maxCols, onCell: () => cellBudget?.consume() }),
         maxItems: maxRows
       }),
       autoFilter: new AutoFilterXform(),
@@ -1202,7 +1208,7 @@ class WorkSheetXform extends BaseXform {
     const rels = relList.reduce((h, rel) => {
       h[rel.Id] = rel;
       return h;
-    }, {});
+    }, Object.create(null));
 
     // Pass 1: resolve comments
     for (const rel of relList) {
@@ -1227,7 +1233,7 @@ class WorkSheetXform extends BaseXform {
             const vmlComments = vmlEntry.comments;
             // Value type is the VML comment element from `options.vmlDrawings`;
             // `any` because `options` is the untyped prepare()/render() bag.
-            const vmlByRef: Record<string, any> = {};
+            const vmlByRef = Object.create(null) as Record<string, any>;
             let hasRefInfo = false;
             for (const vc of vmlComments) {
               if (vc.row != null && vc.col != null) {
@@ -1262,7 +1268,7 @@ class WorkSheetXform extends BaseXform {
         h[comment.ref] = comment;
       }
       return h;
-    }, {});
+    }, Object.create(null));
     // Comments are stored in a separate part and may legitimately target a
     // blank cell that the worksheet XML omits entirely. Materialize that cell
     // before cell reconciliation so the comment has a model object to attach
@@ -1301,8 +1307,8 @@ class WorkSheetXform extends BaseXform {
         h[hyperlink.address] = hyperlink.target;
       }
       return h;
-    }, {});
-    options.formulae = {};
+    }, Object.create(null));
+    options.formulae = Object.create(null);
 
     // compact the rows and cells — remove any holes from sparse parse results
     if (model.rows) {
