@@ -135,8 +135,12 @@ export {
   RangeNotSupportedError,
   HttpRangeError,
   FileTooLargeError,
+  ZipResourceLimitError,
   UnsupportedCompressionError,
   EntrySizeMismatchError,
   // Error types
-  type EntrySizeMismatchReason
+  type EntrySizeMismatchReason,
+  type ZipResourceLimitKind
 } from "@archive/core/errors";
+
+export type { ZipResourceLimits } from "@archive/unzip/resource-limits";

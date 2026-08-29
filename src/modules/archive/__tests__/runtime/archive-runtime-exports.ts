@@ -159,6 +159,7 @@ export const ARCHIVE_BROWSER_EXPORTS = [
   "ArchiveError",
   "AbortError",
   "ZipParseError",
+  "ZipResourceLimitError",
   "InvalidZipSignatureError",
   "EocdNotFoundError",
   "Crc32MismatchError",

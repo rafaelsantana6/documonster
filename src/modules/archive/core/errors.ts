@@ -215,6 +215,29 @@ export class FileTooLargeError extends ArchiveError {
   }
 }
 
+export type ZipResourceLimitKind =
+  | "input-size"
+  | "entries"
+  | "entry-size"
+  | "total-size"
+  | "compression-ratio"
+  | "invalid-size";
+
+/** Error thrown when ZIP extraction exceeds an explicit resource budget. */
+export class ZipResourceLimitError extends ArchiveError {
+  override name = "ZipResourceLimitError";
+
+  constructor(
+    public readonly kind: ZipResourceLimitKind,
+    public readonly path: string,
+    public readonly limit: number,
+    public readonly actual: number,
+    options?: BaseErrorOptions
+  ) {
+    super(`ZIP resource limit exceeded for "${path}": ${kind} ${actual} exceeds ${limit}`, options);
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Unsupported Feature Errors
 // -----------------------------------------------------------------------------

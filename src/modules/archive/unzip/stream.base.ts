@@ -1,7 +1,9 @@
 import { ByteQueue } from "@archive/core/byte-queue";
 import { EMPTY_UINT8ARRAY } from "@archive/core/bytes";
+import { ZipResourceLimitError } from "@archive/core/errors";
 import { decodeZipPath, resolveZipStringCodec } from "@archive/core/text";
 import { PatternScanner } from "@archive/unzip/pattern-scanner";
+import { ZipResourceTracker, type ZipEntryResourceBudget } from "@archive/unzip/resource-limits";
 import type { Readable } from "@stream";
 import { Duplex, PassThrough, Transform, pipeline, finished } from "@stream";
 import { concatUint8Arrays, textEncoder as utf8Encoder } from "@utils/binary";
@@ -128,6 +130,8 @@ export class PullStream<TRead = unknown> extends Duplex {
   // Writable-side backpressure (Node.js)
   private readonly _inputHighWaterMarkBytes: number;
   private readonly _inputLowWaterMarkBytes: number;
+  private readonly _maxInputSize: number;
+  private _inputSize = 0;
 
   get buffer(): Uint8Array {
     return this._queue.view();
@@ -153,6 +157,9 @@ export class PullStream<TRead = unknown> extends Duplex {
     const lo = Math.max(32 * 1024, opts.inputLowWaterMarkBytes ?? Math.floor(hi / 4));
     this._inputHighWaterMarkBytes = hi;
     this._inputLowWaterMarkBytes = Math.min(lo, hi);
+    const inputTracker = new ZipResourceTracker(opts.resourceLimits ?? {});
+    this._maxInputSize = opts.resourceLimits?.maxInputSize ?? Number.POSITIVE_INFINITY;
+    inputTracker.assertInputSize(0);
 
     this.on("finish", () => {
       this.finished = true;
@@ -247,8 +254,24 @@ export class PullStream<TRead = unknown> extends Duplex {
     return concatUint8Arrays(chunks);
   }
 
-  _write(chunk: Uint8Array | string, _encoding: string, callback: () => void): void {
+  _write(
+    chunk: Uint8Array | string,
+    _encoding: string,
+    callback: (error?: Error | null) => void
+  ): void {
     const data = typeof chunk === "string" ? utf8Encoder.encode(chunk) : chunk;
+    this._inputSize += data.length;
+    if (this._inputSize > this._maxInputSize) {
+      callback(
+        new ZipResourceLimitError(
+          "input-size",
+          "archive input",
+          this._maxInputSize,
+          this._inputSize
+        )
+      );
+      return;
+    }
     this._queue.append(data);
 
     // Apply writable backpressure by deferring the callback when the input buffer is large.
@@ -887,6 +910,9 @@ export async function runParseLoop(
   inflateRawSync?: InflateRawSync
 ): Promise<void> {
   const thresholdBytes = opts.thresholdBytes ?? DEFAULT_PARSE_THRESHOLD_BYTES;
+  if (opts.resourceLimits && !state.resourceTracker) {
+    state.resourceTracker = new ZipResourceTracker(opts.resourceLimits);
+  }
 
   await runParseLoopCore(opts, io, emitter, state, async (_opts, _io, _emitter, _state) => {
     await readFileRecord(opts, io, emitter, inflateFactory, state, thresholdBytes, inflateRawSync);
@@ -897,7 +923,8 @@ async function pumpKnownCompressedSizeToEntry(
   io: ParseIO,
   inflater: Transform | Duplex | PassThrough,
   entry: ZipEntry,
-  compressedSize: number
+  compressedSize: number,
+  resourceBudget?: ZipEntryResourceBudget
 ): Promise<void> {
   // Keep chunks reasonably large to reduce per-await overhead.
   const CHUNK_SIZE = 256 * 1024;
@@ -909,7 +936,17 @@ async function pumpKnownCompressedSizeToEntry(
     err = e;
   };
 
+  const onLimiterError = (e: Error): void => {
+    onError(e);
+    if (!entry.destroyed) {
+      entry.destroy(e);
+    }
+  };
+
+  const limiter = resourceBudget ? createResourceLimitTransform(resourceBudget) : undefined;
+
   inflater.once("error", onError);
+  limiter?.once("error", onLimiterError);
   entry.once("error", onError);
 
   let skipping = false;
@@ -1003,7 +1040,11 @@ async function pumpKnownCompressedSizeToEntry(
 
   try {
     // Pipe decompressed output into the entry stream.
-    inflater.pipe(entry);
+    if (limiter) {
+      inflater.pipe(limiter).pipe(entry);
+    } else {
+      inflater.pipe(entry);
+    }
 
     while (remaining > 0) {
       if (err) {
@@ -1025,6 +1066,7 @@ async function pumpKnownCompressedSizeToEntry(
       remaining -= chunk.length;
 
       if (!skipping) {
+        resourceBudget?.chargeCompressed(chunk.length);
         const ok = inflater.write(chunk);
         if (!ok) {
           await waitForDrainOrSkipSignal();
@@ -1040,8 +1082,37 @@ async function pumpKnownCompressedSizeToEntry(
     await awaitEntryCompletion(entry);
   } finally {
     inflater.removeListener("error", onError);
+    limiter?.removeListener("error", onLimiterError);
     entry.removeListener("error", onError);
   }
+}
+
+function createResourceLimitTransform(resourceBudget: ZipEntryResourceBudget): Transform {
+  return new Transform({
+    transform(chunk: Uint8Array, _encoding: string, callback: (error?: Error | null) => void) {
+      try {
+        resourceBudget.charge(chunk.length);
+        this.push(chunk);
+        callback();
+      } catch (error) {
+        callback(toError(error));
+      }
+    }
+  });
+}
+
+function createCompressedResourceTransform(resourceBudget: ZipEntryResourceBudget): Transform {
+  return new Transform({
+    transform(chunk: Uint8Array, _encoding: string, callback: (error?: Error | null) => void) {
+      try {
+        resourceBudget.chargeCompressed(chunk.length);
+        this.push(chunk);
+        callback();
+      } catch (error) {
+        callback(toError(error));
+      }
+    }
+  });
 }
 
 async function readFileRecord(
@@ -1130,6 +1201,12 @@ async function readFileRecord(
   entry.__autodraining = autodraining;
 
   const fileSizeKnown = isFileSizeKnown(vars.flags, vars.compressedSize);
+  const resourceBudget = state.resourceTracker?.beginEntry({
+    path: fileName,
+    compressedSize: fileSizeKnown ? (vars.compressedSize ?? 0) : undefined,
+    uncompressedSize: fileSizeKnown ? (vars.uncompressedSize ?? 0) : undefined,
+    directory: entry.type === "Directory"
+  });
   if (fileSizeKnown) {
     entry.size = vars.uncompressedSize ?? 0;
   }
@@ -1178,8 +1255,9 @@ async function readFileRecord(
     needsInflate &&
     compressedSize <= thresholdBytes &&
     uncompressedSize <= thresholdBytes;
+  const useBoundedSmallFileOptimization = useSmallFileOptimization && !resourceBudget;
 
-  if (useSmallFileOptimization) {
+  if (useBoundedSmallFileOptimization) {
     // Read compressed data directly and decompress synchronously
     const compressedData = await io.pull(compressedSize);
     const decompressedData = inflateRawSync!(compressedData);
@@ -1194,7 +1272,13 @@ async function readFileRecord(
     : new PassThrough({ highWaterMark: DEFAULT_UNZIP_STREAM_HIGH_WATER_MARK });
 
   if (fileSizeKnown) {
-    await pumpKnownCompressedSizeToEntry(io, inflater, entry, vars.compressedSize ?? 0);
+    await pumpKnownCompressedSizeToEntry(
+      io,
+      inflater,
+      entry,
+      vars.compressedSize ?? 0,
+      resourceBudget
+    );
     // If the entry has a data descriptor flag, consume it after pumping.
     // compressedSize > 0 made us take this path, but the data descriptor
     // still follows the compressed data in the stream and must be skipped.
@@ -1203,6 +1287,11 @@ async function readFileRecord(
       if (!entry.size) {
         entry.size = dd.uncompressedSize ?? 0;
       }
+      if (!entry.__autodraining && !entry.destroyed) {
+        resourceBudget?.finish(dd.uncompressedSize ?? 0);
+      }
+    } else if (!entry.__autodraining && !entry.destroyed) {
+      resourceBudget?.finish();
     }
     return;
   }
@@ -1213,7 +1302,17 @@ async function readFileRecord(
   // writable side is force-destroyed and the entire parse operation is
   // being torn down (abort/error).
   try {
-    await pipeline(io.streamUntilDataDescriptor(), inflater, entry);
+    if (resourceBudget) {
+      await pipeline(
+        io.streamUntilDataDescriptor(),
+        createCompressedResourceTransform(resourceBudget),
+        inflater,
+        createResourceLimitTransform(resourceBudget),
+        entry
+      );
+    } else {
+      await pipeline(io.streamUntilDataDescriptor(), inflater, entry);
+    }
   } catch (pipelineErr) {
     if (!isPrematureCloseError(pipelineErr)) {
       throw pipelineErr;
@@ -1231,4 +1330,7 @@ async function readFileRecord(
   }
   const dd = await readDataDescriptor(async l => io.pull(l));
   entry.size = dd.uncompressedSize ?? 0;
+  if (!entry.__autodraining && !entry.destroyed) {
+    resourceBudget?.finish(dd.uncompressedSize ?? 0, dd.compressedSize ?? 0);
+  }
 }

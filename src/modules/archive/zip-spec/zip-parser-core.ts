@@ -5,7 +5,7 @@
  * Used by both `ZipParser` (in-memory) and `RemoteZipReader` (random-access).
  */
 
-import { ArchiveError, EocdNotFoundError } from "@archive/core/errors";
+import { ArchiveError, EocdNotFoundError, ZipResourceLimitError } from "@archive/core/errors";
 import type { ZipStringEncoding, ZipStringCodec } from "@archive/core/text";
 import { decodeZipPath, decodeZipComment, resolveZipStringCodec } from "@archive/core/text";
 import type { AesKeyStrength } from "@archive/crypto/aes";
@@ -99,6 +99,9 @@ export interface CentralDirectoryParseOptions {
 
   /** Optional string encoding for legacy (non-UTF8) names/comments. */
   encoding?: ZipStringEncoding;
+
+  /** Reject the archive before allocating an oversized entry table. */
+  maxEntries?: number;
 }
 
 // -----------------------------------------------------------------------------
@@ -445,6 +448,15 @@ export function parseCentralDirectoryAt(
 
   if (totalEntries === 0) {
     return [];
+  }
+
+  if (options.maxEntries !== undefined && totalEntries > options.maxEntries) {
+    throw new ZipResourceLimitError(
+      "entries",
+      "central directory",
+      options.maxEntries,
+      totalEntries
+    );
   }
 
   const entries: ZipEntryRecord[] = new Array(totalEntries);

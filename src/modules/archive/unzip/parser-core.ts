@@ -1,4 +1,5 @@
 import type { ZipStringEncoding } from "@archive/core/text";
+import type { ZipResourceLimits, ZipResourceTracker } from "@archive/unzip/resource-limits";
 import {
   parseFormattedTyped as parseBuffer,
   readUint32LE,
@@ -349,11 +350,14 @@ export interface ParseOptions {
   thresholdBytes?: number;
   /** Optional string encoding for legacy (non-UTF8) names. */
   encoding?: ZipStringEncoding;
+  /** Optional decompression budget enforced across the streamed archive. */
+  resourceLimits?: ZipResourceLimits;
 }
 
 export interface ParseDriverState {
   crxHeader?: CrxHeader;
   reachedCD?: boolean;
+  resourceTracker?: ZipResourceTracker;
 }
 
 export interface ParseCoreIO {

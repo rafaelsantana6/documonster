@@ -5,10 +5,17 @@
  */
 
 import { EMPTY_UINT8ARRAY } from "@archive/core/bytes";
-import { FileTooLargeError } from "@archive/core/errors";
+import { ArchiveError, FileTooLargeError } from "@archive/core/errors";
 import type { ZipStringEncoding } from "@archive/core/text";
+import { collect } from "@archive/io/archive-sink";
+import {
+  ZipResourceTracker,
+  type ZipEntryResourceBudget,
+  type ZipResourceLimits
+} from "@archive/unzip/resource-limits";
 import {
   processEntryData,
+  processEntryDataStream,
   processEntryDataSync,
   readEntryCompressedData
 } from "@archive/unzip/zip-extract-core";
@@ -51,6 +58,9 @@ export interface ZipParseOptions {
 
   /** Password for encrypted entries */
   password?: string | Uint8Array;
+
+  /** Optional extraction budget. No limits are imposed when omitted. */
+  resourceLimits?: ZipResourceLimits;
 }
 
 /**
@@ -67,7 +77,8 @@ interface ZipArchiveParseResult {
 function parseZipArchive(data: Uint8Array, options: ZipParseOptions = {}): ZipArchiveParseResult {
   return parseZipArchiveFromBuffer(data, {
     decodeStrings: options.decodeStrings,
-    encoding: options.encoding
+    encoding: options.encoding,
+    maxEntries: options.resourceLimits?.maxEntries
   });
 }
 
@@ -85,7 +96,8 @@ export interface ExtractOptions {
 async function extractEntryData(
   data: Uint8Array,
   entry: ZipEntryRecord,
-  options: ExtractOptions = {}
+  options: ExtractOptions = {},
+  resourceBudget?: ZipEntryResourceBudget
 ): Promise<Uint8Array> {
   if (entry.type === "directory") {
     return EMPTY_UINT8ARRAY;
@@ -94,7 +106,22 @@ async function extractEntryData(
   assertEntryExtractableInMemory(entry);
 
   const compressedData = readEntryCompressedData(data, entry);
+  if (resourceBudget) {
+    if (entry.isEncrypted) {
+      throw new ArchiveError(
+        `Encrypted ZIP entry "${entry.path}" cannot be extracted under an in-memory resource budget`
+      );
+    }
+    const output = processEntryDataStream(entry, singleChunk(compressedData), { resourceBudget });
+    const result = await collect(output);
+    resourceBudget.finish();
+    return result;
+  }
   return processEntryData(entry, compressedData, options.password);
+}
+
+async function* singleChunk(data: Uint8Array): AsyncIterable<Uint8Array> {
+  yield data;
 }
 
 /**
@@ -124,14 +151,19 @@ export class ZipParser {
   private entryMap: Map<string, ZipEntryRecord>;
   private password?: string | Uint8Array;
   private archiveComment: string;
+  private resourceLimits?: ZipResourceLimits;
 
   constructor(data: Uint8Array | ArrayBuffer, options: ZipParseOptions = {}) {
     this.data = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    if (options.resourceLimits) {
+      new ZipResourceTracker(options.resourceLimits).assertInputSize(this.data.length);
+    }
     const result = parseZipArchive(this.data, options);
     this.entries = result.entries;
     this.archiveComment = result.comment;
     this.entryMap = new Map(this.entries.map(e => [e.path, e]));
     this.password = options.password;
+    this.resourceLimits = options.resourceLimits;
   }
 
   /**
@@ -261,7 +293,10 @@ export class ZipParser {
     if (!entry) {
       return null;
     }
-    return extractEntryData(this.data, entry, { password: password ?? this.password });
+    const budget = this.resourceLimits
+      ? this.createResourceTracker().beginEntry(resourceDescriptor(entry))
+      : undefined;
+    return extractEntryData(this.data, entry, { password: password ?? this.password }, budget);
   }
 
   /**
@@ -288,8 +323,10 @@ export class ZipParser {
   async extractAll(password?: string | Uint8Array): Promise<Map<string, Uint8Array>> {
     const result = new Map<string, Uint8Array>();
     const pw = password ?? this.password;
+    const tracker = this.resourceLimits ? this.createResourceTracker() : undefined;
     for (const entry of this.entries) {
-      const data = await extractEntryData(this.data, entry, { password: pw });
+      const budget = tracker?.beginEntry(resourceDescriptor(entry));
+      const data = await extractEntryData(this.data, entry, { password: pw }, budget);
       result.set(entry.path, data);
     }
     return result;
@@ -305,12 +342,16 @@ export class ZipParser {
    * @param password - Optional password for encrypted entries (overrides constructor password)
    */
   extractAllSync(password?: string | Uint8Array): Record<string, Uint8Array> {
-    const result: Record<string, Uint8Array> = {};
+    const result: Record<string, Uint8Array> = Object.create(null) as Record<string, Uint8Array>;
     const pw = password ?? this.password;
     for (const entry of this.entries) {
       result[entry.path] = extractEntryDataSync(this.data, entry, { password: pw });
     }
     return result;
+  }
+
+  private createResourceTracker(): ZipResourceTracker {
+    return new ZipResourceTracker(this.resourceLimits ?? {});
   }
 
   /**
@@ -341,4 +382,13 @@ export class ZipParser {
       }
     }
   }
+}
+
+function resourceDescriptor(entry: ZipEntryRecord) {
+  return {
+    path: entry.path,
+    compressedSize: entry.compressedSize,
+    uncompressedSize: entry.uncompressedSize,
+    directory: entry.type === "directory"
+  };
 }

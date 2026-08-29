@@ -10,7 +10,7 @@ import { hasDeflateRawDecompressionStream } from "@archive/compression/compress.
 import { inflateRaw as fallbackInflateRaw } from "@archive/compression/deflate-fallback";
 import { ByteQueue } from "@archive/core/byte-queue";
 import { EMPTY_UINT8ARRAY } from "@archive/core/bytes";
-import { toError } from "@archive/core/errors";
+import { toError, ZipResourceLimitError } from "@archive/core/errors";
 import type {
   CrxHeader,
   EntryProps,
@@ -20,6 +20,7 @@ import type {
 } from "@archive/unzip/parser-core";
 import { DATA_DESCRIPTOR_SIGNATURE_BYTES } from "@archive/unzip/parser-core";
 import { PatternScanner } from "@archive/unzip/pattern-scanner";
+import { ZipResourceTracker } from "@archive/unzip/resource-limits";
 import type {
   PullStreamPublicApi,
   InflateFactory,
@@ -633,6 +634,8 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
     private _writeCb?: (err?: Error | null) => void;
     private readonly _inputHighWaterMarkBytes: number;
     private readonly _inputLowWaterMarkBytes: number;
+    private readonly _maxInputSize: number;
+    private _inputSize = 0;
 
     crxHeader?: CrxHeader;
     __emittedError?: Error;
@@ -676,6 +679,9 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
       });
 
       this._opts = opts;
+      const inputTracker = new ZipResourceTracker(opts.resourceLimits ?? {});
+      this._maxInputSize = opts.resourceLimits?.maxInputSize ?? Number.POSITIVE_INFINITY;
+      inputTracker.assertInputSize(0);
 
       // Route error events to the parser deferred.
       this.on("error", (err: Error) => {
@@ -780,6 +786,18 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
     }
 
     private _handleWrite(chunk: Uint8Array, callback: (err?: Error | null) => void): void {
+      this._inputSize += chunk.length;
+      if (this._inputSize > this._maxInputSize) {
+        callback(
+          new ZipResourceLimitError(
+            "input-size",
+            "archive input",
+            this._maxInputSize,
+            this._inputSize
+          )
+        );
+        return;
+      }
       this._buffer.append(chunk);
 
       // Apply writable backpressure by deferring the callback when the input buffer is large.

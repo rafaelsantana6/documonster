@@ -32,6 +32,7 @@ import {
   zipCryptoInitKeys
 } from "@archive/crypto";
 import { collect } from "@archive/io/archive-sink";
+import type { ZipEntryResourceBudget } from "@archive/unzip/resource-limits";
 import { BinaryReader } from "@archive/zip-spec/binary";
 import type { ZipEntryRecord } from "@archive/zip-spec/zip-entry-info";
 import {
@@ -62,6 +63,8 @@ export interface ExtractCoreOptions {
    * @default true
    */
   validateEntrySizes?: boolean;
+  /** Internal archive-wide resource budget charged as output is produced. */
+  resourceBudget?: ZipEntryResourceBudget;
 }
 
 /**
@@ -527,15 +530,20 @@ function applyValidationStreams(
   options: {
     validateEntrySizes: boolean;
     checkCrc32: boolean;
+    resourceBudget?: ZipEntryResourceBudget;
     signal?: AbortSignal;
   }
 ): AsyncIterable<Uint8Array> {
-  const { validateEntrySizes, checkCrc32, signal } = options;
+  const { validateEntrySizes, checkCrc32, resourceBudget, signal } = options;
   let stream = source;
 
   // Size validation first (for early abort on ZIP bombs)
   if (validateEntrySizes) {
     stream = validateSizeStream(entry, stream, { signal });
+  }
+
+  if (resourceBudget) {
+    stream = chargeResourceBudgetStream(stream, resourceBudget, { signal });
   }
 
   // Then CRC32 validation
@@ -559,7 +567,13 @@ export function processEntryDataStream(
   compressedData: AsyncIterable<Uint8Array>,
   options: ExtractCoreOptions & { signal?: AbortSignal } = {}
 ): AsyncIterable<Uint8Array> {
-  const { password, checkCrc32 = false, validateEntrySizes = true, signal } = options;
+  const {
+    password,
+    checkCrc32 = false,
+    validateEntrySizes = true,
+    resourceBudget,
+    signal
+  } = options;
 
   async function* run(): AsyncIterable<Uint8Array> {
     throwIfAborted(signal);
@@ -567,6 +581,10 @@ export function processEntryDataStream(
     if (entry.type === "directory") {
       return;
     }
+
+    const budgetedCompressedData = resourceBudget
+      ? chargeCompressedResourceBudgetStream(compressedData, resourceBudget, { signal })
+      : compressedData;
 
     // Encrypted cases
     if (entry.isEncrypted) {
@@ -576,7 +594,7 @@ export function processEntryDataStream(
 
       if (entry.encryptionMethod === "aes" && entry.aesKeyStrength) {
         // AES requires full ciphertext to verify HMAC.
-        const encrypted = await collect(compressedData);
+        const encrypted = await collect(budgetedCompressedData);
         const decrypted = await aesDecrypt(encrypted, password, entry.aesKeyStrength);
         const method = entry.originalCompressionMethod ?? COMPRESSION_STORE;
         const out = await decompressData(decrypted, method, entry.path);
@@ -588,13 +606,16 @@ export function processEntryDataStream(
         }
 
         if (out.length) {
+          resourceBudget?.charge(out.length);
           yield out;
         }
         return;
       }
 
       if (entry.encryptionMethod === "zipcrypto") {
-        const decrypted = decryptZipCryptoStream(entry, compressedData, password, { signal });
+        const decrypted = decryptZipCryptoStream(entry, budgetedCompressedData, password, {
+          signal
+        });
         let outStream: AsyncIterable<Uint8Array>;
 
         if (entry.compressionMethod === COMPRESSION_STORE) {
@@ -610,6 +631,7 @@ export function processEntryDataStream(
         outStream = applyValidationStreams(entry, outStream, {
           validateEntrySizes,
           checkCrc32: true,
+          resourceBudget,
           signal
         });
 
@@ -620,7 +642,7 @@ export function processEntryDataStream(
       }
 
       // Fallback for other encryption methods.
-      const encrypted = await collect(compressedData);
+      const encrypted = await collect(budgetedCompressedData);
       // processEntryData already handles size validation internally
       const out = await processEntryData(
         entry,
@@ -639,9 +661,9 @@ export function processEntryDataStream(
     // Non-encrypted
     let outStream: AsyncIterable<Uint8Array>;
     if (entry.compressionMethod === COMPRESSION_STORE) {
-      outStream = compressedData;
+      outStream = budgetedCompressedData;
     } else if (entry.compressionMethod === COMPRESSION_DEFLATE) {
-      outStream = inflateRawStream(compressedData, { signal });
+      outStream = inflateRawStream(budgetedCompressedData, { signal });
     } else {
       throw new UnsupportedCompressionError(entry.compressionMethod);
     }
@@ -650,6 +672,7 @@ export function processEntryDataStream(
     outStream = applyValidationStreams(entry, outStream, {
       validateEntrySizes,
       checkCrc32,
+      resourceBudget,
       signal
     });
 
@@ -659,6 +682,30 @@ export function processEntryDataStream(
   }
 
   return run();
+}
+
+async function* chargeResourceBudgetStream(
+  source: AsyncIterable<Uint8Array>,
+  budget: ZipEntryResourceBudget,
+  options: { signal?: AbortSignal } = {}
+): AsyncIterable<Uint8Array> {
+  for await (const chunk of source) {
+    throwIfAborted(options.signal);
+    budget.charge(chunk.length);
+    yield chunk;
+  }
+}
+
+async function* chargeCompressedResourceBudgetStream(
+  source: AsyncIterable<Uint8Array>,
+  budget: ZipEntryResourceBudget,
+  options: { signal?: AbortSignal } = {}
+): AsyncIterable<Uint8Array> {
+  for await (const chunk of source) {
+    throwIfAborted(options.signal);
+    budget.chargeCompressed(chunk.length);
+    yield chunk;
+  }
 }
 
 /**
