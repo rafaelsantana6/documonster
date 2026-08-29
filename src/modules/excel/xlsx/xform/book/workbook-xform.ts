@@ -306,7 +306,7 @@ class WorkbookXform extends BaseXform {
     const rels = (model.workbookRels ?? []).reduce((map: any, rel: any) => {
       map[rel.Id] = rel;
       return map;
-    }, {});
+    }, Object.create(null));
 
     // reconcile sheet ids, rIds and names
     //

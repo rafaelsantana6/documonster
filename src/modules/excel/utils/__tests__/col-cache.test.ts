@@ -183,6 +183,10 @@ describe("colCache", () => {
       sheetName: "Sheet !$:1",
       error: "#REF!"
     });
+    expect(colCache.decodeEx("'O''Brien'!A1")).toMatchObject({
+      sheetName: "O''Brien",
+      address: "A1"
+    });
 
     expect(colCache.decodeEx("Sheet1!$B$2:$A$1")).toEqual({
       top: 1,
@@ -206,6 +210,15 @@ describe("colCache", () => {
       },
       dimensions: "A1:B2"
     });
+  });
+
+  it("parses CVE-2024-22363-class adversarial references in linear time", () => {
+    const malformed = `'${"''".repeat(100_000)}A1`;
+    const startedAt = performance.now();
+
+    expect(() => colCache.decodeEx(malformed)).not.toThrow();
+
+    expect(performance.now() - startedAt).toBeLessThan(500);
   });
 
   it("gets address structures (and caches them)", () => {

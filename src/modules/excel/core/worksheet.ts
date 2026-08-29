@@ -334,7 +334,7 @@ export function createWorksheet(options: WorksheetOptions): WorksheetData {
   ws.sheetProtection = null;
 
   // for tables
-  ws.tables = {};
+  ws.tables = Object.create(null);
 
   ws.pivotTables = [];
 
@@ -2096,6 +2096,18 @@ export function toJSON(
 
   const headerOpt = o.header;
 
+  // Spreadsheet headers are untrusted property names. Defining an own data
+  // property preserves names such as "__proto__" without invoking the legacy
+  // Object.prototype setter and changing the returned row's prototype.
+  const setRowValue = (row: Record<string, CellValue>, key: string, value: CellValue): void => {
+    Object.defineProperty(row, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true
+    });
+  };
+
   // header: 1 — return array of arrays
   if (headerOpt === 1) {
     const result: CellValue[][] = [];
@@ -2140,10 +2152,10 @@ export function toJSON(
         const key = encodeCol(col - 1);
 
         if (val != null && val !== "") {
-          rowData[key] = val;
+          setRowValue(rowData, key, val);
           isEmpty = false;
         } else if (o.defaultValue !== undefined) {
-          rowData[key] = o.defaultValue;
+          setRowValue(rowData, key, o.defaultValue);
         }
       }
 
@@ -2170,10 +2182,10 @@ export function toJSON(
         const val = readCell(row, col);
 
         if (val != null && val !== "") {
-          rowData[key] = val;
+          setRowValue(rowData, key, val);
           isEmpty = false;
         } else if (o.defaultValue !== undefined) {
-          rowData[key] = o.defaultValue;
+          setRowValue(rowData, key, o.defaultValue);
         }
       }
 
@@ -2187,7 +2199,7 @@ export function toJSON(
 
   // Default: first row as header, disambiguate duplicates
   const headers: string[] = [];
-  const headerCounts: Record<string, number> = {};
+  const headerCounts = Object.create(null) as Record<string, number>;
 
   for (let col = startCol; col <= endCol; col++) {
     const val = readValue(startRow, col);
@@ -2216,10 +2228,10 @@ export function toJSON(
       const key = headers[col - startCol];
 
       if (val != null && val !== "") {
-        rowData[key] = val;
+        setRowValue(rowData, key, val);
         isEmpty = false;
       } else if (o.defaultValue !== undefined) {
-        rowData[key] = o.defaultValue;
+        setRowValue(rowData, key, o.defaultValue);
       }
     }
 
@@ -2647,7 +2659,7 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
     tables[table.name] = t;
     getSheetWorkbook(ws)._tableNames.add(table.name.toLowerCase());
     return tables;
-  }, {});
+  }, Object.create(null));
   ws.pivotTables = value.pivotTables;
   for (const pivotTable of ws.pivotTables ?? []) {
     pivotTable.worksheetName ??= getSheetName(ws);

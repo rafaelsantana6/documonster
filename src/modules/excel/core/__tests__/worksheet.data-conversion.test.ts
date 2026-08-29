@@ -167,6 +167,32 @@ describe("Worksheet", () => {
       expect(result[1]).toMatchObject({ person: "Bob", years: 25 });
     });
 
+    it("keeps prototype-shaped headers as own data properties", () => {
+      const prototypeValue = { formula: "1+1", result: 2 };
+      const ws = createWsFromAOA([
+        ["__proto__", "constructor"],
+        [prototypeValue, "safe"]
+      ]);
+
+      const [row] = Worksheet.toJson(ws);
+
+      expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(row, "__proto__")).toBe(true);
+      expect(Reflect.get(row, "__proto__")).toEqual(prototypeValue);
+      expect(row.constructor).toBe("safe");
+      expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    });
+
+    it("keeps prototype-shaped custom headers as own data properties", () => {
+      const ws = createWsFromAOA([["value"]]);
+
+      const [row] = Worksheet.toJson(ws, { header: ["__proto__"] });
+
+      expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(row, "__proto__")).toBe(true);
+      expect(Reflect.get(row, "__proto__")).toBe("value");
+    });
+
     it("handles empty cells with defaultValue", () => {
       const ws = createWsFromAOA([
         ["col1", "col2"],

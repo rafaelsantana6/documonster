@@ -313,16 +313,51 @@ const colCache: ColCache = {
     if (!value || typeof value !== "string") {
       throw new InvalidAddressError(String(value));
     }
-    // Use possessive quantifiers to prevent catastrophic backtracking (ReDoS)
-    const groups = value.match(/^(?:(?:(?:'((?:[^']|'')+?)')|([^'^ !]+?))!)?(.*)$/);
+    // Parse the optional sheet prefix in one pass. The previous nested lazy
+    // regular expression could revisit long runs of quotes and contradicted
+    // its own claim about possessive quantifiers, which JavaScript lacks.
+    let sheetName: string | undefined;
+    let reference = value;
+    if (value.charCodeAt(0) === 39) {
+      for (let i = 1; i < value.length; i++) {
+        if (value.charCodeAt(i) !== 39) {
+          continue;
+        }
+        if (value.charCodeAt(i + 1) === 39) {
+          i += 1;
+          continue;
+        }
+        if (i > 1 && value.charCodeAt(i + 1) === 33) {
+          sheetName = value.slice(1, i);
+          reference = value.slice(i + 2);
+        }
+        break;
+      }
+    } else {
+      const separator = value.indexOf("!");
+      if (separator > 0) {
+        let validSheetName = true;
+        for (let i = 0; i < separator; i++) {
+          const code = value.charCodeAt(i);
+          if (code === 32 || code === 33 || code === 39 || code === 94) {
+            validSheetName = false;
+            break;
+          }
+        }
+        if (validSheetName) {
+          sheetName = value.slice(0, separator);
+          reference = value.slice(separator + 1);
+        }
+      }
+    }
 
-    const sheetName = groups![1] || groups![2]; // Quoted and unquoted groups
-    const reference = groups![3]; // Remaining address
-
-    const parts = reference.split(":");
-    if (parts.length > 1) {
-      const tl = this.decodeAddress(parts[0]);
-      const br = this.decodeAddress(parts[1]);
+    const separator = reference.indexOf(":");
+    if (separator !== -1) {
+      if (reference.indexOf(":", separator + 1) !== -1) {
+        throw new InvalidAddressError(reference);
+      }
+      const tl = this.decodeAddress(reference.slice(0, separator));
+      const br = this.decodeAddress(reference.slice(separator + 1));
       const top = Math.min(tl.row, br.row);
       const left = Math.min(tl.col, br.col);
       const bottom = Math.max(tl.row, br.row);

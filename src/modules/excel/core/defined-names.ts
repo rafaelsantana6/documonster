@@ -783,12 +783,15 @@ export function definedNamesModel(dn: DefinedNamesData): DefinedNameModel[] {
  * the existing `ranges` and `formulaExpression` fields for compatibility.
  */
 export function definedNamesSetModel(dn: DefinedNamesData, value: DefinedNameModel[]): void {
-  const matrixMap = (dn.matrixMap = {} as Record<string, CellMatrix>);
-  const formulaMap = (dn.formulaMap = {} as Record<string, string>);
-  const localSheetIdMap = (dn.localSheetIdMap = {} as Record<string, number>);
-  const hiddenMap = (dn.hiddenMap = {} as Record<string, boolean>);
-  const opaqueMap = (dn.opaqueMap = {} as Record<string, OpaqueEntry>);
-  const nameForKeyMap = (dn.nameForKey = {} as Record<string, string>);
+  // Defined names come from workbook XML and are valid even when they collide
+  // with Object.prototype properties. Null-prototype indexes keep those names
+  // as inert data instead of invoking inherited accessors such as __proto__.
+  const matrixMap = (dn.matrixMap = Object.create(null) as Record<string, CellMatrix>);
+  const formulaMap = (dn.formulaMap = Object.create(null) as Record<string, string>);
+  const localSheetIdMap = (dn.localSheetIdMap = Object.create(null) as Record<string, number>);
+  const hiddenMap = (dn.hiddenMap = Object.create(null) as Record<string, boolean>);
+  const opaqueMap = (dn.opaqueMap = Object.create(null) as Record<string, OpaqueEntry>);
+  const nameForKeyMap = (dn.nameForKey = Object.create(null) as Record<string, string>);
 
   // Resolve the probe: an explicit per-instance probe always wins; otherwise
   // use the built-in tokenizer+parser probe. No install step is involved — the

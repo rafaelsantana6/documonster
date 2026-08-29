@@ -216,6 +216,22 @@ describe("DefinedNames", () => {
     ]);
   });
 
+  it("stores prototype-shaped names as inert workbook data", () => {
+    const dn = createDefinedNames();
+
+    definedNamesSetModel(dn, [
+      { name: "__proto__", ranges: [], rawText: "Sheet1!$A$1" },
+      { name: "constructor", ranges: [], rawText: "Sheet1!$B$1" }
+    ]);
+
+    expect(definedNamesModel(dn)).toEqual([
+      { name: "__proto__", ranges: ["Sheet1!$A$1"] },
+      { name: "constructor", ranges: ["Sheet1!$B$1"] }
+    ]);
+    expect(Object.getPrototypeOf(dn.matrixMap)).toBeNull();
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
   it("model getter returns all defined names as array", () => {
     const dn = createDefinedNames();
     definedNamesAdd(dn, "Sheet1!A1", "alpha");

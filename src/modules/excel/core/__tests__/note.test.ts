@@ -109,6 +109,20 @@ describe("Note", () => {
       expect(model.note.editAs).toBe("absolute");
       expect(model.type).toBe("note");
     });
+
+    it("blocks CVE-2026-78207-class prototype pollution in note merges", () => {
+      const malicious = JSON.parse(
+        '{"texts":[{"text":"safe"}],"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted":"yes"}},"prototype":{"polluted":"yes"}}'
+      );
+
+      const model = noteModel(noteCreate(malicious));
+
+      expect((Object.prototype as { polluted?: string }).polluted).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(model.note, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(model.note, "constructor")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(model.note, "prototype")).toBe(false);
+      expect(model.note.texts).toEqual([{ text: "safe" }]);
+    });
   });
 
   // ===========================================================================
