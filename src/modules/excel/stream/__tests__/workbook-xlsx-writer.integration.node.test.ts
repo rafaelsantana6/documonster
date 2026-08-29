@@ -16,7 +16,7 @@ import {
   rowGetCell
 } from "@excel/core/worksheet";
 import { Cell, Column, Workbook, Worksheet } from "@excel/index";
-import { WorkbookWriter } from "@excel/stream/workbook-writer";
+import { WorkbookWriter as ProductionWorkbookWriter } from "@excel/stream/workbook-writer";
 import { makeTestDataPath, testFilePath } from "@test/utils";
 import { beforeEach, describe, it, expect } from "vitest";
 
@@ -34,6 +34,12 @@ beforeEach(() => {
 });
 const IMAGE_FILENAME = streamTestDataPath("image.png");
 const fsReadFileAsync = promisify(fs.readFile);
+
+class WorkbookWriter extends ProductionWorkbookWriter {
+  constructor(options: ConstructorParameters<typeof ProductionWorkbookWriter>[0] = {}) {
+    super({ allowedImageFileRoots: [streamTestDataPath("")], ...options });
+  }
+}
 
 describe("WorkbookWriter", () => {
   it("creates sheets with correct names", () => {

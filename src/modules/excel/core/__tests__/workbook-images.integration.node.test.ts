@@ -19,6 +19,7 @@ import { describe, it, expect } from "vitest";
 const excelTestDataPath = makeTestDataPath(import.meta.url, "../../__tests__/data");
 
 const IMAGE_FILENAME = excelTestDataPath("image.png");
+const IMAGE_WRITE_OPTIONS = { allowedImageFileRoots: [excelTestDataPath("")] } as const;
 
 const TEST_XLSX_FILE_NAME = testFilePath("workbook-images.test");
 const fsReadFileAsync = promisify(fs.readFile);
@@ -39,7 +40,7 @@ describe("Workbook", () => {
       Cell.setValue(ws, "A1", "Hello, World!");
       addBackgroundImage(ws, imageId);
 
-      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -71,7 +72,7 @@ describe("Workbook", () => {
       });
       addImage(ws, imageId, "C3:E6");
 
-      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -115,7 +116,7 @@ describe("Workbook", () => {
         editAs: "oneCell"
       });
 
-      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -150,7 +151,7 @@ describe("Workbook", () => {
         editAs: "oneCell"
       });
 
-      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -191,7 +192,7 @@ describe("Workbook", () => {
         }
       });
 
-      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -243,7 +244,7 @@ describe("Workbook", () => {
         editAs: "oneCell"
       });
 
-      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+      await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -281,11 +282,11 @@ describe("Workbook", () => {
         addImage(ws, imgId, { tl: { col: 1, row: 0 }, br: { col: 2, row: 1 } });
 
         // First write
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         // Read back and write again
         await Workbook.readFile(wb, TEST_XLSX_FILE_NAME);
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         // Read the final file and verify images are not duplicated
         const wb2 = Workbook.create();
@@ -306,12 +307,12 @@ describe("Workbook", () => {
         });
         addImage(ws, imgId, "B2:D4");
 
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         // Perform 3 read-write cycles on the same workbook
         for (let i = 0; i < 3; i++) {
           await Workbook.readFile(wb, TEST_XLSX_FILE_NAME);
-          await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+          await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
         }
 
         // Read the final file with a fresh workbook
@@ -338,11 +339,11 @@ describe("Workbook", () => {
         addImage(ws, imgId1, "A1:B2");
         addImage(ws, imgId2, "C3:D4");
 
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         // Read-write cycle
         await Workbook.readFile(wb, TEST_XLSX_FILE_NAME);
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         const wb2 = Workbook.create();
         await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -362,9 +363,9 @@ describe("Workbook", () => {
         });
         addImage(ws, imgId, "C3:E6");
 
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
         await Workbook.readFile(wb, TEST_XLSX_FILE_NAME);
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         const wb2 = Workbook.create();
         await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -697,7 +698,7 @@ describe("Workbook", () => {
         Worksheet.duplicateRow(ws, 1, 2);
 
         // Write and read back
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         const wb2 = Workbook.create();
         await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -773,7 +774,7 @@ describe("Workbook", () => {
         expect(imagesAfter.length).toBe(countBefore + imagesOnSrcRow.length);
 
         // Write and read back to verify integrity
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         const wb2 = Workbook.create();
         await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -865,7 +866,7 @@ describe("Workbook", () => {
         addImage(ws, imgId2, "C3:D4");
         addImage(ws, imgId1, "E5:F6");
 
-        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME);
+        await Workbook.writeFile(wb, TEST_XLSX_FILE_NAME, IMAGE_WRITE_OPTIONS);
 
         const wb2 = Workbook.create();
         await Workbook.readFile(wb2, TEST_XLSX_FILE_NAME);
@@ -900,7 +901,7 @@ describe("Workbook", () => {
         ext: { width: 200, height: 150 }
       });
 
-      const buffer = await Workbook.toBuffer(wb);
+      const buffer = await Workbook.toBuffer(wb, IMAGE_WRITE_OPTIONS);
       await expectValidXlsx(buffer, { label: "absoluteAnchor image" });
 
       // Read back
@@ -976,7 +977,7 @@ describe("Workbook", () => {
       addImage(ws, imageId, "B2:D5");
 
       const file = testFilePath("workbook-svg.test");
-      await Workbook.writeFile(wb, file);
+      await Workbook.writeFile(wb, file, IMAGE_WRITE_OPTIONS);
       await expectValidXlsx(await fsReadFileAsync(file), { label: "svg-image" });
 
       const wb2 = Workbook.create();
@@ -1010,7 +1011,7 @@ describe("Workbook", () => {
       });
       addImage(ws, imageId, "A1:B2");
 
-      const buffer = await Workbook.toBuffer(wb);
+      const buffer = await Workbook.toBuffer(wb, IMAGE_WRITE_OPTIONS);
       const { unzip } = await import("@archive/read-archive");
       const reader = unzip(buffer);
       const entries: Record<string, string> = {};
@@ -1043,7 +1044,7 @@ describe("Workbook", () => {
       addImage(ws, imageId, "A1:B2");
       addImage(ws, imageId, "D1:E2"); // same image, second anchor
 
-      const buffer = await Workbook.toBuffer(wb);
+      const buffer = await Workbook.toBuffer(wb, IMAGE_WRITE_OPTIONS);
       const { unzip } = await import("@archive/read-archive");
       const reader = unzip(buffer);
       const entries: Record<string, string> = {};
@@ -1072,12 +1073,12 @@ describe("Workbook", () => {
       addImage(ws, imageId, "B2:D5");
 
       // First round-trip.
-      const buf1 = await Workbook.toBuffer(wb);
+      const buf1 = await Workbook.toBuffer(wb, IMAGE_WRITE_OPTIONS);
       const wb2 = Workbook.create();
       await Workbook.read(wb2, buf1);
 
       // Second round-trip from the re-read workbook.
-      const buf2 = await Workbook.toBuffer(wb2);
+      const buf2 = await Workbook.toBuffer(wb2, IMAGE_WRITE_OPTIONS);
       const { unzip } = await import("@archive/read-archive");
       const reader = unzip(buf2);
       const entries: Record<string, string> = {};

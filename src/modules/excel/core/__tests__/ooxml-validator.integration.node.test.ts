@@ -83,7 +83,9 @@ describe("OOXML validator", () => {
       metric: "sum"
     });
 
-    const buffer = await Workbook.toBuffer(wb);
+    const buffer = await Workbook.toBuffer(wb, {
+      allowedImageFileRoots: [excelTestDataPath("")]
+    });
     await expectValidXlsx(buffer);
   });
 

@@ -14,7 +14,7 @@ import { WorkbookWriterBase } from "@excel/stream/workbook-writer.browser";
 import { WorksheetWriter } from "@excel/stream/worksheet-writer";
 import { isExternalImage } from "@excel/utils/drawing-utils";
 import { mediaPath } from "@excel/utils/ooxml-paths";
-import { readFileBytes, createWriteStream } from "@utils/fs";
+import { readFileBytesWithinRoots, createWriteStream } from "@utils/fs";
 
 export type { WorkbookWriterOptions, WorkbookZipOptions, ZlibOptions };
 export type { Medium } from "@excel/stream/workbook-writer.browser";
@@ -59,7 +59,15 @@ class WorkbookWriter extends WorkbookWriterBase<WorksheetWriter> {
           const filename = mediaPath(medium.name);
           // Node.js: support loading from file
           if (medium.filename) {
-            const data = await readFileBytes(medium.filename);
+            if (!this.allowedImageFileRoots?.length) {
+              throw new ImageError(
+                "Filename-based image access is disabled; configure allowedImageFileRoots"
+              );
+            }
+            const data = await readFileBytesWithinRoots(
+              medium.filename,
+              this.allowedImageFileRoots
+            );
             this._addFile(data, filename);
             return;
           }

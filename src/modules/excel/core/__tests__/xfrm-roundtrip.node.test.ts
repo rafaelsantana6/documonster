@@ -11,7 +11,7 @@ describe("picture xfrm geometry round-trip (real non-zero geometry)", () => {
     const dataPath = makeTestDataPath(import.meta.url, "../../__tests__/data");
     const imageId = Image.add(src, { filename: dataPath("image.png"), extension: "png" });
     Image.place(ws, imageId, "B2:D6");
-    const buf = await Workbook.toBuffer(src);
+    const buf = await Workbook.toBuffer(src, { allowedImageFileRoots: [dataPath("")] });
 
     // 2. Rewrite the drawing xml so the picture carries a REAL non-zero xfrm,
     //    simulating an externally-authored editAs="oneCell" picture.

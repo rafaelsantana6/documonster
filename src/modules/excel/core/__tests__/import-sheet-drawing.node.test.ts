@@ -12,7 +12,7 @@ describe("importSheet — issue #189: drawing aliasing / duplicate Content_Types
     const dataPath = makeTestDataPath(import.meta.url, "../../__tests__/data");
     const imageId = Image.add(src, { filename: dataPath("image.png"), extension: "png" });
     Image.place(ws0, imageId, "B2:D6");
-    const onDisk = await Workbook.toBuffer(src);
+    const onDisk = await Workbook.toBuffer(src, { allowedImageFileRoots: [dataPath("")] });
 
     const wb = Workbook.create();
     await Workbook.read(wb, onDisk);
@@ -34,7 +34,7 @@ describe("importSheet — issue #189: drawing aliasing / duplicate Content_Types
     const dataPath = makeTestDataPath(import.meta.url, "../../__tests__/data");
     const imageId = Image.add(src, { filename: dataPath("image.png"), extension: "png" });
     Image.place(ws0, imageId, "B2:D6");
-    const onDisk = await Workbook.toBuffer(src);
+    const onDisk = await Workbook.toBuffer(src, { allowedImageFileRoots: [dataPath("")] });
 
     const wb = Workbook.create();
     await Workbook.read(wb, onDisk);

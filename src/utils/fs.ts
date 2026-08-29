@@ -517,6 +517,36 @@ export async function readFileBytes(filePath: string): Promise<Uint8Array> {
 }
 
 /**
+ * Read a file only when its real path is contained by one of the allowed roots.
+ * Both sides are resolved through the file system so `..` segments and symbolic
+ * links cannot escape the configured boundary.
+ */
+export async function readFileBytesWithinRoots(
+  filePath: string,
+  allowedRoots: readonly string[]
+): Promise<Uint8Array> {
+  if (allowedRoots.length === 0) {
+    throw new Error("Local file access requires at least one allowed root");
+  }
+
+  const realFilePath = await _fsp.realpath(filePath);
+  for (const root of allowedRoots) {
+    const realRootPath = await _fsp.realpath(root);
+    const relativePath = path.relative(realRootPath, realFilePath);
+    if (
+      relativePath === "" ||
+      (relativePath !== ".." &&
+        !relativePath.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relativePath))
+    ) {
+      return readFileBytes(realFilePath);
+    }
+  }
+
+  throw new Error(`Local file path is outside the allowed roots: ${filePath}`);
+}
+
+/**
  * Synchronously read a file as Uint8Array.
  */
 export function readFileBytesSync(filePath: string): Uint8Array {

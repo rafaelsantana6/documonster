@@ -614,6 +614,12 @@ export interface XlsxWriteOptions {
    */
   useStyles?: boolean;
   /**
+   * Node-only directories from which filename-based images may be read.
+   * Filename access is denied by default. Real paths are checked so `..`
+   * segments and symbolic links cannot escape these roots.
+   */
+  allowedImageFileRoots?: readonly string[];
+  /**
    * Template fidelity strategy for loaded workbooks. The default `"preserve"`
    * byte-preserves clean chart parts and may structurally re-render edited parts
    * when no safe raw XML patch is available. `"strict"` fails the write instead
@@ -5059,7 +5065,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     await this.addStyles(zip, model);
     await this.addFeaturePropertyBag(zip, model);
     await this.addMetadata(zip, model);
-    await this.addMedia(zip, model);
+    await this.addMedia(zip, model, options?.allowedImageFileRoots);
     await this.addApp(zip, model);
     await this.addCore(zip, model);
     await this.addPersons(zip, model);
@@ -5552,7 +5558,11 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
    * Add media files to ZIP
    * Supports buffer, base64, and filename (if readFileAsync is provided)
    */
-  async addMedia(zip: IZipWriter, model: MediaModel): Promise<void> {
+  async addMedia(
+    zip: IZipWriter,
+    model: MediaModel,
+    allowedFileRoots?: readonly string[]
+  ): Promise<void> {
     // Keep filename reads concurrent as before, but append the resolved data in
     // model order. ZIP output itself is strictly sequential, and only a
     // sequential append makes each completion promise mean that entry's bytes
@@ -5575,8 +5585,16 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
         const name = mediaPath(`${mediaName}.${medium.extension}`);
 
         if (medium.filename) {
+          if (!allowedFileRoots?.length) {
+            throw new ImageError(
+              "Filename-based image access is disabled; configure allowedImageFileRoots"
+            );
+          }
           if (this.readFileAsync) {
-            return { data: await this.readFileAsync(medium.filename), options: { name } };
+            return {
+              data: await this.readFileAsync(medium.filename, allowedFileRoots),
+              options: { name }
+            };
           }
           throw new ExcelNotSupportedError(
             "Loading images from filename",
@@ -5609,7 +5627,10 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
   /**
    * Optional file reader - can be overridden by subclasses (e.g., Node.js version)
    */
-  protected readFileAsync?: (filename: string) => Promise<Uint8Array>;
+  protected readFileAsync?: (
+    filename: string,
+    allowedRoots: readonly string[]
+  ) => Promise<Uint8Array>;
 
   // ===========================================================================
   // Parse helpers - shared by all platforms

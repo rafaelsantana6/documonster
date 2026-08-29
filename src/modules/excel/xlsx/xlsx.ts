@@ -31,13 +31,19 @@ import { XLSX as XLSXBase } from "@excel/xlsx/xlsx.browser";
 import { Writable, pipeline } from "@stream";
 import type { ReadableLike } from "@stream/types";
 import { toError } from "@utils/errors";
-import { fileExists, readFileBytes, createReadStream, createWriteStream } from "@utils/fs";
+import {
+  fileExists,
+  readFileBytesWithinRoots,
+  createReadStream,
+  createWriteStream
+} from "@utils/fs";
 
 class XLSX extends XLSXBase<Workbook> {
   constructor(workbook: Workbook) {
     super(workbook);
     // Provide file reading capability for addMedia
-    this.readFileAsync = (filename: string) => readFileBytes(filename);
+    this.readFileAsync = (filename: string, allowedRoots: readonly string[]) =>
+      readFileBytesWithinRoots(filename, allowedRoots);
   }
 
   private static async *iterateZipEntries(parser: Parse): AsyncGenerator<ZipEntry> {

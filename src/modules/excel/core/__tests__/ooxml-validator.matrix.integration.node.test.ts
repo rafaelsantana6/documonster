@@ -13,8 +13,11 @@ import { Cell, Workbook } from "@excel/index";
 import { makeTestDataPath } from "@test/utils";
 import { describe, it } from "vitest";
 
-async function assertWorkbookOoxmlOk(wb: WorkbookData): Promise<void> {
-  const buffer = await Workbook.toBuffer(wb);
+async function assertWorkbookOoxmlOk(
+  wb: WorkbookData,
+  allowedImageFileRoots?: readonly string[]
+): Promise<void> {
+  const buffer = await Workbook.toBuffer(wb, { allowedImageFileRoots });
   await expectValidXlsx(buffer);
 }
 
@@ -47,7 +50,7 @@ describe("OOXML validator", () => {
       addImage(ws, imageId, "C3:E6");
       addBackgroundImage(ws, imageId);
 
-      await assertWorkbookOoxmlOk(wb);
+      await assertWorkbookOoxmlOk(wb, [excelTestDataPath("")]);
     }
 
     // 3) Table + pivot table.

@@ -148,6 +148,11 @@ export interface WorkbookWriterOptions {
    */
   stream?: Writable | WritableStream<Uint8Array>;
   filename?: string; // Node.js only
+  /**
+   * Node-only directories from which filename-based images may be read.
+   * Filename access is denied by default and real paths must stay in a root.
+   */
+  allowedImageFileRoots?: readonly string[];
   trueStreaming?: boolean;
 }
 
@@ -272,6 +277,7 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
   // own listener. Replayed by `_finalize()` so the original error is what
   // rejects `commit()`, not a generic timeout.
   private _sinkError: Error | null = null;
+  protected readonly allowedImageFileRoots?: readonly string[];
 
   constructor(
     options: WorkbookWriterOptions,
@@ -283,6 +289,7 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
     this.creator = options.creator ?? "Documonster";
     this.lastModifiedBy = options.lastModifiedBy ?? "Documonster";
     this.lastPrinted = options.lastPrinted;
+    this.allowedImageFileRoots = options.allowedImageFileRoots;
 
     this.useSharedStrings = options.useSharedStrings ?? false;
     this.sharedStrings = new SharedStrings();

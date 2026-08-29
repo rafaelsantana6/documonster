@@ -15,7 +15,7 @@ async function imageWorkbookEntries() {
   const ws = Workbook.addWorksheet(wb, "S1");
   Image.place(ws, Image.add(wb, { filename: dataPath("image.png"), extension: "png" }), "B2:D6");
   const { extractAll } = await import("@archive/unzip/extract");
-  return extractAll(await Workbook.toBuffer(wb));
+  return extractAll(await Workbook.toBuffer(wb, { allowedImageFileRoots: [dataPath("")] }));
 }
 
 async function rezip(entries: Map<string, { data: Uint8Array }>): Promise<Uint8Array> {
@@ -106,7 +106,10 @@ describe("drawing round-trip: grouped shapes and picture geometry", () => {
     Image.place(ws, id, "D1:E2");
 
     const reopened = Workbook.create();
-    await Workbook.read(reopened, await Workbook.toBuffer(src));
+    await Workbook.read(
+      reopened,
+      await Workbook.toBuffer(src, { allowedImageFileRoots: [dataPath("")] })
+    );
     const dest = Workbook.create();
     Workbook.importSheet(dest, Workbook.getWorksheet(reopened, "S")!, "Copy");
 

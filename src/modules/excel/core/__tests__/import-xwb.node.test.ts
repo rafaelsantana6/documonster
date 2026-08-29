@@ -12,7 +12,7 @@ describe("importSheet across workbooks with an image", () => {
     const ws = Workbook.addWorksheet(src, "WithImage");
     const imageId = Image.add(src, { filename: dataPath("image.png"), extension: "png" });
     Image.place(ws, imageId, "B2:D6");
-    const onDisk = await Workbook.toBuffer(src);
+    const onDisk = await Workbook.toBuffer(src, { allowedImageFileRoots: [dataPath("")] });
 
     const source = Workbook.create();
     await Workbook.read(source, onDisk);

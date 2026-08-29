@@ -117,6 +117,13 @@ export async function readFileBytes(_filePath: string): Promise<Uint8Array> {
   throw new Error(NOT_AVAILABLE);
 }
 
+export async function readFileBytesWithinRoots(
+  _filePath: string,
+  _allowedRoots: readonly string[]
+): Promise<Uint8Array> {
+  throw new Error(NOT_AVAILABLE);
+}
+
 export function readFileBytesSync(_filePath: string): Uint8Array {
   throw new Error(NOT_AVAILABLE);
 }
