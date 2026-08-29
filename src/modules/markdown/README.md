@@ -163,14 +163,20 @@ Markdown.format(headers: string[], rows: unknown[][], options?: MarkdownFormatOp
 
 **Format Options (`MarkdownFormatOptions`):**
 
-| Option | Type | Default | Description |
-| ----------------- | ------------------------------------ | -------- | ----------------------------------------- | ----------------------- |
-| `columns` | `(string \| MarkdownColumnConfig)[]` | — | Per-column header and alignment config |
-| `alignment` | `MarkdownAlignment` | `"left"` | Default alignment for all columns |
-| `padding` | `boolean` | `true` | Align columns to equal width with padding |
-| `trailingNewline` | `boolean` | `true` | Include trailing newline in output |
-| `escapeContent` | `boolean` | `true` | Escape `                                 |`and`\` in cell content |
-| `stringify` | `(value: unknown) => string` | built-in | Custom value-to-string converter |
+| Option            | Type                                 | Default  | Description                                       |
+| ----------------- | ------------------------------------ | -------- | ------------------------------------------------- |
+| `columns`         | `(string \| MarkdownColumnConfig)[]` | —        | Per-column header and alignment config            |
+| `alignment`       | `MarkdownAlignment`                  | `"left"` | Default alignment for all columns                 |
+| `padding`         | `boolean`                            | `true`   | Align columns to equal width with padding         |
+| `trailingNewline` | `boolean`                            | `true`   | Include trailing newline in output                |
+| `escapeContent`   | `boolean`                            | `true`   | Escape `&#124;` and `\` in cell content           |
+| `escapeHtml`      | `boolean`                            | `false`  | Encode `&`, `<`, and `>` for HTML-rendered output |
+| `stringify`       | `(value: unknown) => string`         | built-in | Custom value-to-string converter                  |
+
+The generic formatter leaves inline HTML intact by default. Set
+`escapeHtml: true` for untrusted table values that will be passed to a Markdown
+renderer with HTML enabled. The Excel-to-Markdown bridge enables this option by
+default and permits an explicit `false` opt-out for trusted markup.
 
 **Column Config (`MarkdownColumnConfig`):**
 

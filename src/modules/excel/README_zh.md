@@ -153,6 +153,54 @@ for await (const chunk of Xlsb.toStream(workbook)) {
 [`xlsb/README.md`](xlsb/README.md) 中。可运行的创建、写入、读取、编辑与验证示例见
 [`examples/xlsb.ts`](examples/xlsb.ts)。
 
+### 不受信任工作簿的安全限制
+
+XLSX 与 XLSB 读取使用同一组失败即关闭的资源预算。限制会在压缩输入到达时、信任 ZIP
+声明大小之前以及每个条目解压过程中分别检查，因此覆盖缓冲区、可移植流、Node 文件读取和
+`Stream.WorkbookReader`。超过限制会抛出错误，不会返回静默截断的工作簿。
+
+| `ExcelReadResourceLimits` 选项 | 默认值                        |
+| ------------------------------ | ----------------------------- |
+| `maxInputSize`                 | 256 MiB 压缩输入              |
+| `maxEntries`                   | 10,000 个 ZIP 条目            |
+| `maxEntryUncompressedSize`     | 单个条目 256 MiB              |
+| `maxTotalUncompressedSize`     | 已消费条目合计 512 MiB        |
+| `maxCompressionRatio`          | 单个条目 1,000:1              |
+| `maxCells`                     | 整个工作簿 1,000,000 个单元格 |
+| `maxSharedStrings`             | 1,000,000 条共享字符串记录    |
+
+部署环境可以通过任何读取选项传入更严格或更宽松的预算：
+
+```typescript
+import { Stream, Workbook } from "documonster/excel";
+
+await Workbook.read(workbook, uploadedBytes, {
+  resourceLimits: {
+    maxInputSize: 32 * 1024 * 1024,
+    maxTotalUncompressedSize: 64 * 1024 * 1024,
+    maxCells: 250_000
+  }
+});
+
+const reader = new Stream.WorkbookReader(uploadedStream, {
+  worksheets: "emit",
+  resourceLimits: { maxCells: 250_000 }
+});
+```
+
+`maxRows` 与 `maxCols` 保留各格式的选择语义：XLSX 在超出时拒绝，XLSB 则保留预览行为，
+不实例化请求边界之外的记录。它们与始终在超出时拒绝的 `resourceLimits` 相互独立。
+XLSX/XLSB 解析器以无继承原型 setter 的映射保存外部名称，备注序列化会拒绝
+`__proto__`、`constructor` 和 `prototype` 合并键。`Cell.view(cell).html` 会转义用于
+HTML 上下文的单元格文本。
+
+documonster 不依赖 ExcelJS 或 SheetJS，因此这些包的公告并不指向本库中的易受攻击依赖代码。
+回归测试覆盖对应的威胁类别：ExcelJS CVE-2018-16459、CVE-2026-78206 至
+CVE-2026-78209，以及 SheetJS CVE-2021-32012 至 CVE-2021-32014、
+CVE-2023-30533 和 CVE-2024-22363。控制措施包括输出上下文转义、受限的 ZIP/单元格/
+字符串工作量、安全动态键存储、限制在允许根目录内的本地图片读取、默认 CSV 公式中和以及
+线性引用解析。
+
 ### 读取区域
 
 `Range.getValues` 按行优先把矩形区域读成矩阵：
@@ -344,6 +392,22 @@ Image.place(worksheet, imageId, {
   渲染。文件保持较小，图片在工作簿打开时由 Excel 解析。
 
 如果同时提供了字节和 `link`，则**嵌入式优先**。
+
+`filename` 仅限 Node，并且写入选项未声明一个或多个 `allowedImageFileRoots` 时会拒绝
+读取。检查使用真实路径，因此 `..` 段和符号链接都不能逃出允许目录。调用方已持有字节时，
+优先使用 `buffer` 或 `base64`：
+
+```typescript
+const imageId = Image.add(workbook, { filename: "/srv/assets/logo.png", extension: "png" });
+Image.place(worksheet, imageId, "B2:D6");
+
+await Workbook.writeFile(workbook, "report.xlsx", {
+  allowedImageFileRoots: ["/srv/assets"]
+});
+```
+
+`Stream.WorkbookWriter` 接受相同选项。链接图片（`link`）不会由 documonster 读取，因此不需要
+允许根目录。
 
 ```typescript
 // 来自 URL 的链接图片——不会向 xl/media/ 写入任何内容。
@@ -1254,6 +1318,11 @@ await readCsv(workbook, csvString);
 await readCsv(workbook, arrayBuffer);
 ```
 
+Excel 到 CSV 的导出默认启用 `escapeFormulae`。以电子表格公式标记（`=`、`+`、`-`、
+`@`、制表符、CR 或 LF，以及支持的全角形式）开头的文本会添加前导单引号。只有明确需要
+可执行 CSV 公式语义时才使用 `{ escapeFormulae: false }`。独立的
+`documonster/csv` 格式化器保留通用默认值 `false`，因为其输出不一定供电子表格使用。
+
 ## Markdown 导入/导出
 
 ```typescript
@@ -1277,6 +1346,11 @@ const mdText = writeMarkdown(workbook);
 await writeMarkdownFile(workbook, "output.md");
 const bytes = writeMarkdownBuffer(workbook);
 ```
+
+Excel 到 Markdown 的导出默认编码 `&`、`<` 与 `>`，因此当 Markdown 渲染器允许内联
+HTML 时，工作簿文本不能变成原始标签。只有受信任内容有意包含标记时才传入
+`{ escapeHtml: false }`。独立 Markdown 格式化器保留通用默认值 `false`；当输出会被
+渲染成 HTML 时请设置 `escapeHtml: true`。
 
 ## 流式 API
 

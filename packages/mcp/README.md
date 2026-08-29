@@ -103,7 +103,12 @@ part of the design rather than an afterthought.
   names this server _writes_ are validated too, so it cannot produce a Zip Slip
   payload for someone else.
 - **Size limits are enforced, not advertised.** Every tool that opens a document
-  checks `--max-file-size` first.
+  checks `--max-file-size` first. XLSX and XLSB parsing then applies entry,
+  decompression-ratio, total-output, cell, and shared-string budgets inside the
+  library, including while streamed bytes are still arriving.
+- **Spreadsheet previews are inert Markdown.** `sheet_read` HTML-encodes cell
+  text before building its table, so a value such as `<img onerror=...>` cannot
+  become markup in clients that render Markdown with inline HTML enabled.
 - **Do not rely on your client's approval prompt.** Programmatic clients have no
   prompt, so all of the above is enforced server-side.
 

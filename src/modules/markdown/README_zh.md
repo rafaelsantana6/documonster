@@ -163,14 +163,19 @@ Markdown.format(headers: string[], rows: unknown[][], options?: MarkdownFormatOp
 
 **格式化选项(`MarkdownFormatOptions`):**
 
-| 选项 | 类型 | 默认值 | 描述 |
-| ----------------- | ------------------------------------ | -------- | -------------------------- | ------ |
-| `columns` | `(string \| MarkdownColumnConfig)[]` | — | 每列的表头与对齐配置 |
-| `alignment` | `MarkdownAlignment` | `"left"` | 所有列的默认对齐方式 |
-| `padding` | `boolean` | `true` | 用填充将各列对齐到相等宽度 |
-| `trailingNewline` | `boolean` | `true` | 在输出中包含末尾换行符 |
-| `escapeContent` | `boolean` | `true` | 转义单元格内容中的 `      |`与`\` |
-| `stringify` | `(value: unknown) => string` | 内置 | 自定义值到字符串的转换器 |
+| 选项              | 类型                                 | 默认值   | 描述                                 |
+| ----------------- | ------------------------------------ | -------- | ------------------------------------ |
+| `columns`         | `(string \| MarkdownColumnConfig)[]` | —        | 每列的表头与对齐配置                 |
+| `alignment`       | `MarkdownAlignment`                  | `"left"` | 所有列的默认对齐方式                 |
+| `padding`         | `boolean`                            | `true`   | 用填充将各列对齐到相等宽度           |
+| `trailingNewline` | `boolean`                            | `true`   | 在输出中包含末尾换行符               |
+| `escapeContent`   | `boolean`                            | `true`   | 转义单元格内容中的 `&#124;` 与 `\`   |
+| `escapeHtml`      | `boolean`                            | `false`  | 为 HTML 渲染输出编码 `&`、`<` 与 `>` |
+| `stringify`       | `(value: unknown) => string`         | 内置     | 自定义值到字符串的转换器             |
+
+通用格式化器默认保留内联 HTML。对于将交给允许 HTML 的 Markdown 渲染器的不受信任表格
+值，请设置 `escapeHtml: true`。Excel 到 Markdown 的桥接默认启用此选项，并允许对受信任
+标记显式传入 `false`。
 
 **列配置(`MarkdownColumnConfig`):**
 

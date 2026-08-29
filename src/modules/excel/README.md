@@ -163,6 +163,61 @@ benchmark sizing options are documented in
 See [`examples/xlsb.ts`](examples/xlsb.ts) for a runnable create, write, read,
 edit, and verify round-trip.
 
+### Untrusted workbook security
+
+XLSX and XLSB reads apply the same fail-closed resource budgets. The limits are
+checked while compressed input arrives, before declared ZIP sizes are trusted,
+and again while each entry is decompressed. They therefore cover buffers,
+portable streams, Node file reads, and `Stream.WorkbookReader`; exceeding a
+limit throws instead of returning a silently truncated workbook.
+
+| `ExcelReadResourceLimits` option | Default                             |
+| -------------------------------- | ----------------------------------- |
+| `maxInputSize`                   | 256 MiB compressed input            |
+| `maxEntries`                     | 10,000 ZIP entries                  |
+| `maxEntryUncompressedSize`       | 256 MiB for one entry               |
+| `maxTotalUncompressedSize`       | 512 MiB across consumed entries     |
+| `maxCompressionRatio`            | 1,000:1 for one entry               |
+| `maxCells`                       | 1,000,000 cells across the workbook |
+| `maxSharedStrings`               | 1,000,000 shared-string records     |
+
+Pass narrower or larger budgets through any read options when the deployment
+has different requirements:
+
+```typescript
+import { Stream, Workbook } from "documonster/excel";
+
+await Workbook.read(workbook, uploadedBytes, {
+  resourceLimits: {
+    maxInputSize: 32 * 1024 * 1024,
+    maxTotalUncompressedSize: 64 * 1024 * 1024,
+    maxCells: 250_000
+  }
+});
+
+const reader = new Stream.WorkbookReader(uploadedStream, {
+  worksheets: "emit",
+  resourceLimits: { maxCells: 250_000 }
+});
+```
+
+`maxRows` and `maxCols` remain format-specific selection options: XLSX rejects
+on overflow, while XLSB preserves its preview behavior and does not materialize
+records outside the requested boundary. They are separate from
+`resourceLimits`, which always reject on overflow. XLSX and XLSB parsers store
+externally named maps without inherited prototype setters, and note
+serialization rejects `__proto__`, `constructor`, and `prototype` merge keys.
+`Cell.view(cell).html` escapes cell text for HTML contexts.
+
+documonster does not depend on ExcelJS or SheetJS, so advisories for those
+packages do not identify vulnerable dependency code here. Regression tests do
+cover the equivalent threat classes: ExcelJS CVE-2018-16459 and
+CVE-2026-78206 through CVE-2026-78209, plus SheetJS CVE-2021-32012 through
+CVE-2021-32014, CVE-2023-30533, and CVE-2024-22363. The controls are output
+context escaping, bounded ZIP/cell/string work, safe dynamic-key storage,
+root-confined local image reads, default CSV formula neutralization, and
+linear reference parsing.
+
 ### Reading a Range
 
 `Range.getValues` reads a rectangular block as a row-major matrix:
@@ -370,6 +425,23 @@ Image.place(worksheet, imageId, {
   image is resolved by Excel when the workbook is opened.
 
 If both bytes and a `link` are provided, **embedding wins**.
+
+`filename` is Node-only and is denied at write time unless the write options
+declare one or more `allowedImageFileRoots`. The check resolves real paths, so
+`..` segments and symbolic links cannot escape an allowed directory. Prefer
+`buffer` or `base64` when the caller already owns the bytes:
+
+```typescript
+const imageId = Image.add(workbook, { filename: "/srv/assets/logo.png", extension: "png" });
+Image.place(worksheet, imageId, "B2:D6");
+
+await Workbook.writeFile(workbook, "report.xlsx", {
+  allowedImageFileRoots: ["/srv/assets"]
+});
+```
+
+`Stream.WorkbookWriter` accepts the same option. A linked image (`link`) is not
+read by documonster and does not need an allowed root.
 
 ```typescript
 // Linked picture from a URL — nothing is written to xl/media/.
@@ -1288,6 +1360,13 @@ await readCsv(workbook, csvString);
 await readCsv(workbook, arrayBuffer);
 ```
 
+Excel-to-CSV exports enable `escapeFormulae` by default. Text beginning with a
+spreadsheet formula marker (`=`, `+`, `-`, `@`, tab, CR, or LF, including the
+supported full-width forms) is prefixed with an apostrophe. Use
+`{ escapeFormulae: false }` only when executable CSV formula semantics are
+intentional. The standalone `documonster/csv` formatter keeps its generic
+default (`false`) because it is not necessarily producing spreadsheet input.
+
 ## Markdown Import/Export
 
 ```typescript
@@ -1311,6 +1390,13 @@ const mdText = writeMarkdown(workbook);
 await writeMarkdownFile(workbook, "output.md");
 const bytes = writeMarkdownBuffer(workbook);
 ```
+
+Excel-to-Markdown exports encode `&`, `<`, and `>` by default so workbook text
+cannot become raw HTML when a Markdown renderer permits inline HTML. Pass
+`{ escapeHtml: false }` only for trusted content that intentionally contains
+markup. The standalone Markdown formatter preserves its general-purpose
+default (`false`); set `escapeHtml: true` when its output will be rendered as
+HTML.
 
 ## Streaming API
 

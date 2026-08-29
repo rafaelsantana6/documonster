@@ -4,6 +4,56 @@ Breaking changes for `documonster` will be documented here as they occur.
 
 ## Unreleased
 
+### Excel readers now reject inputs that exceed secure resource defaults (behavior change)
+
+Every XLSX and XLSB read path now bounds compressed input, ZIP entries,
+decompressed entry and archive sizes, compression ratio, cells, and shared
+strings. This includes the in-memory, file, portable-stream, and
+`Stream.WorkbookReader` APIs. Ordinary workbooks are unaffected; a workbook
+above a default budget now throws a `ZipResourceLimitError` or
+`MaxItemsExceededError` instead of consuming resources without a ceiling.
+
+Deployments that intentionally process larger trusted workbooks can raise only
+the required budget through `resourceLimits`:
+
+```ts
+await Workbook.read(workbook, bytes, {
+  resourceLimits: {
+    maxInputSize: 512 * 1024 * 1024,
+    maxTotalUncompressedSize: 1024 * 1024 * 1024,
+    maxCells: 5_000_000
+  }
+});
+```
+
+See the Excel module README for the complete defaults. Limits reject; they do
+not return a partial workbook.
+
+### Filename-based XLSX images require an allowed root (breaking)
+
+Writing an embedded image supplied as `{ filename }` previously read any path
+available to the Node process. It is now denied unless the XLSX write options or
+`Stream.WorkbookWriter` options include an `allowedImageFileRoots` directory.
+Real paths are checked, so traversal and symbolic-link escapes are rejected.
+
+```ts
+await Workbook.writeFile(workbook, "report.xlsx", {
+  allowedImageFileRoots: ["/srv/application-assets"]
+});
+```
+
+No migration is needed for `buffer`, `base64`, or external `link` images. Prefer
+`buffer` when the application already loaded or validated the bytes.
+
+### Excel-to-Markdown escapes inline HTML by default (behavior change)
+
+`writeMarkdown`, `writeMarkdownBuffer`, and `writeMarkdownFile` now encode `&`,
+`<`, and `>` in cell text. This prevents an untrusted workbook value from
+becoming active markup when the output is rendered by a Markdown engine with
+inline HTML enabled. Trusted workbooks that intentionally store markup can
+restore the old output with `{ escapeHtml: false }`. The standalone
+`documonster/markdown` formatter keeps its default of `false`.
+
 ### `Pdf.fromExcel` now honors the worksheet's print settings (behavior change)
 
 The PDF bridge forwarded only a handful of `pageSetup` fields, so most of Excel's
