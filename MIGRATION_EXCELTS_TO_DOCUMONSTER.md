@@ -199,6 +199,40 @@ await Workbook.read(wb, bytes); // browser / any platform
 await Workbook.readFile(wb, "in.xlsx"); // Node only
 ```
 
+### 3.4 Choose how much of the workbook to materialize
+
+The canonical replacement above intentionally preserves the rich editable
+model. For import-only code, mechanically replacing `wb.xlsx.load()` with
+`Workbook.read()` can retain much more state than the application needs.
+Documonster exposes explicit representation levels:
+
+| Migrated workload                             | Recommended API                       | Important tradeoff                                                                 |
+| --------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------- |
+| Reads and then edits/writes                   | `Workbook.read` / `Workbook.readFile` | Full allocation, maximum modeled fidelity                                          |
+| Edits values but styled blanks are irrelevant | Add `blankCells: "skip"`              | Empty-cell formatting is omitted; strict lossy writes need `unsupported: "ignore"` |
+| Reads an XLSB model without writing it        | Add `sourceRetention: "discard"`      | No byte-exact unchanged passthrough                                                |
+| Imports or converts row values                | `Stream.readRows`                     | Cached values only; no editable workbook, formulas, styles, or writeback           |
+
+```ts
+import { Stream } from "documonster/excel";
+
+for await (const row of Stream.readRows("input.xlsb")) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
+```
+
+`Stream.readRows` supports XLSX and XLSB. Formula cells return the cached result
+stored by the producer; the reader does not recalculate formulas. The XLSX path
+uses incremental streaming rows. The XLSB path avoids workbook/cell models and
+decompresses package parts on demand, but keeps the compressed ZIP input and
+shared metadata for the generator lifetime. Do not collect all yielded rows if
+the objective is a bounded working set.
+
+These options follow a compatibility rule that differs from many implicit
+"read-only" modes: the default never becomes lossy merely because a faster path
+exists. Every omitted capability is requested explicitly, and strict writes
+continue to report unsupported or skipped state.
+
 ---
 
 ## 4. Excel API mapping tables (class member → namespace function)

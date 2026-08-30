@@ -28,6 +28,7 @@ Modern TypeScript Excel Workbook Manager — read, manipulate, and write XLSX, X
 - **Page setup** — print area, print titles, header/footer, page breaks
 - **Data protection** — sheet protection with password (SHA-512)
 - **Streaming** — `WorkbookReader` and `WorkbookWriter` for large files
+- **Allocation-light value reads** — `Stream.readRows` projects XLSX/XLSB cached values without a mutable workbook
 - **CSV import/export** — `readCsv`, `writeCsv`, `readCsvFile`, `writeCsvFile`
 - **Markdown import/export** — `readMarkdown`, `writeMarkdown`, `readMarkdownFile`, `writeMarkdownFile`
 - **PDF export** — `Pdf.fromExcel()` with full styling, pagination, fonts, encryption
@@ -86,6 +87,53 @@ Worksheet.eachRow(worksheet, (row, rowNumber) => {
   console.log("Row " + rowNumber + " = " + JSON.stringify(Row.values(worksheet, rowNumber)));
 });
 ```
+
+### Choosing the right read representation
+
+Excel IO follows a **materialize only what you need** policy. The rich workbook model remains the
+default because it is the only representation that supports arbitrary inspection, editing, and
+serialization. Lower-memory modes are explicit and remove one capability at a time:
+
+| Need                                              | API / option                     | What remains available                                      | Tradeoff                                                                               |
+| ------------------------------------------------- | -------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Edit or fidelity-preserving round-trip            | `Workbook.read(workbook, input)` | Full modeled workbook; unchanged XLSB byte passthrough      | Highest allocation and retained memory                                                 |
+| Edit values but ignore empty formatting           | `blankCells: "skip"`             | Values, formulas, dates, and styles on value cells          | Value-less cell formatting is absent; lossy writes require `unsupported: "ignore"`     |
+| Inspect a full XLSB model without writing it back | `sourceRetention: "discard"`     | Editable in-memory model and fidelity counters              | No original package/model snapshot, so no unchanged byte passthrough                   |
+| Import, validate, analyze, or convert row values  | `Stream.readRows(input)`         | Non-empty rows, sparse cached values, sheet identity, dates | No editable workbook, formula expressions, cell styles, merges, comments, or writeback |
+
+```typescript
+import { Stream, Workbook } from "documonster/excel";
+
+const editable = Workbook.create();
+await Workbook.read(editable, bytes); // richest representation, compatible default
+
+const compact = Workbook.create();
+await Workbook.read(compact, bytes, {
+  blankCells: "skip",
+  sourceRetention: "discard" // XLSB only
+});
+
+for await (const row of Stream.readRows(bytes)) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
+```
+
+The controls are composable, not aliases. `blankCells` changes which cells enter a mutable model;
+`sourceRetention` changes whether an XLSB read keeps passthrough state; `Stream.readRows` chooses a
+different, read-only representation altogether. Formula cells in the projection expose their
+stored cached result and are not recalculated, so a workbook saved without fresh calculation may
+contain stale cached values.
+
+For XLSX, `Stream.readRows` projects the existing incremental `Stream.WorkbookReader` and releases
+each transient row after it is yielded. For XLSB, it reads BIFF12 values directly, lazily
+decompresses package parts, and avoids workbook/worksheet/cell models. XLSB still retains the
+compressed input bytes for the generator lifetime because ZIP central-directory access is random,
+plus shared strings/styles and the current decompressed worksheet. Values retained by the caller
+remain live in either format; low allocation cannot compensate for collecting every yielded row.
+
+These are performance choices, not security limits. Validate input size and use `maxRows` and
+`maxCols` when processing untrusted input; use a projected or streaming API to reduce normal
+working-set cost.
 
 ### XLSB files
 
@@ -158,10 +206,10 @@ byte passthrough, writing a workbook loaded this way throws with the skipped
 count unless `unsupported: "ignore"` explicitly accepts the lossy rebuild.
 
 For imports, validation, analytics, and CSV export, prefer `Stream.readRows`.
-It supports XLSX and XLSB, emits only cached values from non-empty rows, and
-never constructs the mutable Workbook/Worksheet/Row/Cell graph. This is the
-lowest-memory path; use `Workbook.read` when editing, style inspection, or a
-subsequent fidelity-preserving write is required.
+It supports XLSX and XLSB, emits cached values from non-empty rows, and never
+constructs a mutable workbook graph. This is the lowest-memory path; use
+`Workbook.read` when editing, style inspection, or a subsequent
+fidelity-preserving write is required.
 
 The explicit namespace exposes the complete format-specific IO surface:
 
@@ -1385,7 +1433,8 @@ for await (const worksheet of reader) {
 
 When only row values are needed, use the format-neutral projection. It detects
 XLSX/XLSB byte inputs (and file extensions on Node), returns formula cached
-results, skips empty rows, and keeps only the current row live:
+results, skips empty rows, and does not retain previously yielded rows unless
+the caller stores them:
 
 ```typescript
 import { Stream } from "documonster/excel";
@@ -1397,6 +1446,8 @@ for await (const row of Stream.readRows("large-file.xlsb")) {
 
 `Stream.WorkbookReader` remains the richer XLSX-only reader for styled cell and
 row handles. Its `blankCells: "skip"` option avoids creating value-less cells.
+`Stream.readRows` is not an editor and does not expose formula expressions or
+styles; it exists specifically to avoid paying for those capabilities.
 
 ### Streaming Writer
 

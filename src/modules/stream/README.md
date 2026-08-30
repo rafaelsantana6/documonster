@@ -19,6 +19,32 @@ import { Readable, pipeline, createTransform } from "documonster/stream";
 - **Node.js Compatible API** - Familiar `Readable`, `Writable`, `Transform`, `Duplex` classes
 - **High Performance** - Native implementations on both platforms
 
+## Streaming, Backpressure, and Memory
+
+Streaming is a lifetime contract, not a promise that every document operation
+uses constant memory. It limits the live working set only when every stage
+participates:
+
+- producers stop when `write()` signals backpressure and resume after the sink
+  is ready;
+- transforms release input chunks after emitting their output;
+- consumers process incrementally instead of collecting every chunk;
+- format adapters disclose any source/index state they must retain for random
+  access.
+
+`pipeline` is the preferred composition primitive because it propagates errors,
+completion, and backpressure through the chain. `createCollector` deliberately
+does the opposite of bounded-memory processing: it stores all chunks and is
+appropriate only when the complete result is wanted in memory.
+
+Higher-level modules may expose a projection API alongside their rich model.
+For example, `Stream.readRows` belongs to `documonster/excel` and yields cached
+XLSX/XLSB row values without building a mutable workbook. It uses these stream
+primitives for delivery, but its format-specific documentation still defines
+what package bytes, indexes, or current records remain live. That separation is
+intentional: this module owns transport and backpressure; each document module
+owns materialization and fidelity semantics.
+
 ## Installation
 
 The stream module is part of Documonster. Import from the subpath:

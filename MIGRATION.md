@@ -26,6 +26,30 @@ constructing a mutable workbook. `Xlsb.readRows` and Node-only
 `Xlsb.readRowsFile` expose the XLSB-specific form. These APIs are additive;
 existing `Workbook.read` and `Stream.WorkbookReader` behavior is unchanged.
 
+This is also the first public application of Documonster's materialization-level
+performance policy: retain the rich representation by default, then let callers
+explicitly remove capabilities they do not need. Choose by the operation that
+follows the read, not by file size alone:
+
+| After reading, the application will…                          | Recommended path                 | Capability intentionally omitted                                         |
+| ------------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------ |
+| Edit styles/formulas or write with maximum fidelity           | `Workbook.read` defaults         | None                                                                     |
+| Edit values and accept loss of formatting on value-less cells | `blankCells: "skip"`             | Empty-cell styles                                                        |
+| Inspect an XLSB model without serializing it                  | Add `sourceRetention: "discard"` | Original-byte passthrough and snapshot-based change detection            |
+| Import/validate/analyze/convert values                        | `Stream.readRows`                | Mutable model, formula expressions, styles, document features, writeback |
+
+`Stream.readRows` returns formula **cached results**; it does not calculate
+formulas. Its XLSX implementation processes transient streaming rows. Its XLSB
+implementation avoids workbook/cell models but retains the compressed ZIP input,
+shared metadata, and current worksheet while the generator is active. Callers
+that collect every yielded row naturally retain those values themselves.
+
+The lower-memory choices do not weaken fidelity checks. `blankCells: "skip"`
+records the skipped count, `sourceRetention: "discard"` keeps unsupported-state
+counters, and strict writes still reject loss unless `unsupported: "ignore"`
+is explicit. These options optimize object lifetime; they are not substitutes
+for row, column, or archive resource limits on untrusted input.
+
 ### `Pdf.fromExcel` now honors the worksheet's print settings (behavior change)
 
 The PDF bridge forwarded only a handful of `pageSetup` fields, so most of Excel's

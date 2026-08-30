@@ -19,6 +19,25 @@ import { Readable, pipeline, createTransform } from "documonster/stream";
 - **兼容 Node.js API** - 熟悉的 `Readable`、`Writable`、`Transform`、`Duplex` 类
 - **高性能** - 两个平台均使用原生实现
 
+## 流式处理、背压与内存
+
+流式处理是一种生命周期契约，并不承诺每种文档操作都能使用恒定内存。只有链路中每一环
+都参与时，它才能限制同时存活的工作集：
+
+- `write()` 发出背压信号时，生产者停止，并在接收端就绪后恢复；
+- transform 在输出结果后释放输入 chunk；
+- 消费者增量处理，而不是收集所有 chunk；
+- 格式适配器明确说明为了随机访问必须保留哪些源数据或索引状态。
+
+推荐使用 `pipeline` 组合流，因为它会沿整条链传播错误、完成状态和背压。
+`createCollector` 则有意执行与有界内存相反的操作：它保存全部 chunk，只适用于确实需要
+把完整结果放进内存的情况。
+
+上层模块可以在完整模型之外提供投影 API。例如，`Stream.readRows` 属于
+`documonster/excel`，它在不构建可变工作簿的前提下产出 XLSX/XLSB 公式缓存行值。
+它使用本模块的流原语传递数据，但仍由格式专属文档定义哪些包字节、索引或当前记录会继续
+存活。这一分工是刻意的：Stream 模块负责传输与背压，各文档模块负责实体化与保真语义。
+
 ## 安装
 
 Stream 模块是 Documonster 的一部分。通过子路径导入：

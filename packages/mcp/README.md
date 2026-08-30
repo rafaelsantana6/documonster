@@ -275,6 +275,23 @@ Sizes are in points. A single call may place 20 pictures, 64 MiB of source and 8
 million decoded pixels; the budget is aggregate, because twenty images each just under
 a per-file limit cost the same memory as one enormous one.
 
+### Spreadsheet memory model
+
+The core Excel package now distinguishes a full editable workbook from the
+allocation-light `Stream.readRows` XLSX/XLSB value projection. MCP spreadsheet
+tools deliberately still use the full `Workbook.readFile` model: `sheet_edit`
+needs styles, formulas, merges, comments, images, and writeback, while
+`sheet_read`, `doc_inspect`, and `doc_convert` currently share the same rich
+loading path for consistent semantics.
+
+Pagination limits how much data a tool returns to the model; it does not yet
+turn package parsing into a row projection. Consequently, the core benchmark
+benefits of `Stream.readRows`, `blankCells: "skip"`, and XLSB
+`sourceRetention: "discard"` are not claims about MCP memory usage. Adopting the
+read-only projection in selected tools is a separate change because it would
+also remove formula expressions, styles, merges, comments, and other document
+features from those code paths. The editing tools cannot use that projection.
+
 ### Deliberately absent
 
 Not implemented, and the server tells the model to say so rather than improvise:

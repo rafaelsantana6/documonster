@@ -17,13 +17,65 @@ records instead of XML.
   lazily extracts only required parts, releases consumed data, applies document
   properties, and commits a parsed model atomically.
 - `value-reader.ts` and `worksheet-part.ts#iterateWorksheetValueRows` provide a
-  cached-value projection that avoids Workbook, Worksheet, Row, Cell, and cell-model
-  allocations. `Stream.readRows` uses the same projection.
+  cached-value projection that avoids Workbook, Worksheet, Row, Cell, and
+  cell-model allocations. `Stream.readRows` uses the same projection.
 - `core/xlsb-io*` and `surface/xlsb*` provide the cross-platform `Xlsb`
   namespace. Only the Node surface exposes file-path methods.
 
 The implementation uses the repository's Archive, Stream, XML, and utility
 modules and adds no runtime dependency.
+
+## Performance design
+
+The parser separates **bytes**, **projected values**, **mutable model**, and
+**passthrough snapshot** instead of treating “read XLSB” as one fixed amount of
+work. This keeps the compatibility path intact while allowing read-only callers
+to stop at a cheaper representation.
+
+### Hot-path allocation rules
+
+- One `XlsbBinaryReader` owns one cached `DataView`; primitive reads do not
+  allocate a new view.
+- Short cell records are normalized with a payload offset over the original
+  bytes. They are not copied into synthetic long-record buffers.
+- Blank records are classified before a reader, cell, row, or style copy is
+  created.
+- Style presence is precomputed, and formula groups use indexed lookup instead
+  of repeated linear scans.
+- The BIFF12 writer appends headers and payloads into one geometrically growing
+  `Uint8Array`; it does not retain one allocation per record and concatenate the
+  complete stream afterwards.
+- ZIP entries are decompressed on demand and released after their phase. The
+  central directory and compressed source remain available for later entries.
+
+These are internal implementation choices, not public shortcuts: every bounds
+check and typed parse error remains at the record/part boundary.
+
+### Representation and lifetime
+
+| Read path                           | Long-lived state                                                  | Best for                                        | Deliberate cost or loss                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Default `Workbook.read`             | Mutable model, original bytes, model snapshot                     | Editing and byte-exact unchanged passthrough    | Highest allocation and retained memory                                                     |
+| `blankCells: "skip"`                | Mutable value-cell model plus passthrough state                   | Editing data with large formatted blank regions | Blank-cell styles absent from the model; edited strict writes report the count             |
+| Add `sourceRetention: "discard"`    | Mutable model and fidelity counters                               | Read-only model inspection                      | No original bytes/snapshot and therefore no unchanged byte passthrough                     |
+| `Xlsb.readRows` / `Stream.readRows` | Compressed input, shared metadata, current worksheet, yielded row | ETL, validation, analytics, CSV conversion      | Cached values only; no formula expressions, styles, document features, editing, or writing |
+
+The value projection does not copy every shared value into an independent model
+object. It resolves shared-string/style indexes only as required for the current
+cell and stores values in a sparse zero-based row array. Dates still require the
+style table because number formats carry their type semantics.
+
+The compressed package cannot be released while its generator is active: ZIP
+entry lookup is random access through the central directory. This is not true
+constant-memory streaming over the original byte source. It is a bounded
+**decompressed working set** with no retained workbook graph. Likewise, a caller
+that pushes every yielded row into an array becomes the owner of that retained
+memory.
+
+Formula projections return the cached result stored in the file. They do not run
+the formula engine, and the cache may be stale when the workbook producer saved
+without recalculation. Use the full model plus `documonster/excel/formula` when
+fresh calculation or formula expressions are required.
 
 ## Fidelity policy
 
@@ -50,11 +102,11 @@ write still reports anything skipped during the read.
 
 For data pipelines that need values rather than an editable document,
 `Xlsb.readRows`, `Xlsb.readRowsFile`, and the format-neutral `Stream.readRows`
-yield sparse cached-value arrays one non-empty row at a time. They retain the compressed input
-bytes, shared metadata, and current decompressed worksheet, but not a mutable cell graph or model
-snapshot. Formula expressions and styles are
-deliberately not part of this projection; dates still use the workbook epoch and
-cell number format.
+yield sparse cached-value arrays one non-empty row at a time. They retain the
+compressed input bytes, shared metadata, and current decompressed worksheet, but
+not a mutable cell graph or model snapshot. Formula expressions and styles are
+deliberately not part of this projection; dates still use the workbook epoch
+and cell number format.
 
 An unchanged loaded XLSB is returned byte-for-byte, preserving macros and
 opaque package parts. Once the model is edited, strict writing rejects any
@@ -144,6 +196,7 @@ views, and metadata.
 pnpm benchmark:excel
 EXCEL_BENCHMARK_ROWS=50000 EXCEL_BENCHMARK_RUNS=7 pnpm benchmark:excel
 EXCEL_BENCHMARK_TRAILING_BLANK_ROWS=16000 pnpm benchmark:excel
+pnpm benchmark:compare before.json after.json
 ```
 
 When trailing blank rows are requested, the result compares the default model,
@@ -153,5 +206,9 @@ the formatted tails produced by Excel.
 
 The benchmark is diagnostic rather than a CI performance budget: machine load,
 runtime version, and garbage collection materially affect timings. Its JSON
-output records the Node version and complete benchmark configuration. CI runs
-the command to prevent benchmark drift but does not enforce timing thresholds.
+output records the Node version, complete configuration, and individual samples.
+Sequential scenarios report peak-memory deltas because earlier scenarios affect
+the same process; compare absolute RSS in isolated subprocesses. Use at least 20
+measured runs when p95 matters — with eight nearest-rank samples, p95 is the
+maximum. CI runs the command to prevent benchmark drift but does not enforce
+timing thresholds.

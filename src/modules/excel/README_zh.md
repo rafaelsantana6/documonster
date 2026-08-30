@@ -28,6 +28,7 @@
 - **页面设置** —— 打印区域、打印标题、页眉/页脚、分页符
 - **数据保护** —— 带密码（SHA-512）的工作表保护
 - **流式处理** —— 用于大文件的 `WorkbookReader` 与 `WorkbookWriter`
+- **低分配值读取** —— `Stream.readRows` 在不构建可变工作簿的前提下投影 XLSX/XLSB 缓存值
 - **CSV 导入/导出** —— `readCsv`、`writeCsv`、`readCsvFile`、`writeCsvFile`
 - **Markdown 导入/导出** —— `readMarkdown`、`writeMarkdown`、`readMarkdownFile`、`writeMarkdownFile`
 - **PDF 导出** —— `Pdf.fromExcel()`，支持完整样式、分页、字体、加密
@@ -85,6 +86,49 @@ Worksheet.eachRow(worksheet, (row, rowNumber) => {
   console.log("Row " + rowNumber + " = " + JSON.stringify(Row.values(worksheet, rowNumber)));
 });
 ```
+
+### 选择合适的读取表示
+
+Excel IO 遵循**只实体化真正需要的内容**这一策略。完整工作簿模型仍是默认选择，因为只有它
+支持任意检查、编辑和序列化。低内存模式必须显式选择，并且每次只放弃一项能力：
+
+| 需求                       | API / 选项                       | 仍然可用的能力                             | 权衡                                                           |
+| -------------------------- | -------------------------------- | ------------------------------------------ | -------------------------------------------------------------- |
+| 编辑或保真往返             | `Workbook.read(workbook, input)` | 完整建模的工作簿；未修改 XLSB 可逐字节直通 | 分配量和常驻内存最高                                           |
+| 编辑值，但忽略空白格式     | `blankCells: "skip"`             | 值、公式、日期以及有值单元格的样式         | 无值单元格格式缺失；有损写入需要 `unsupported: "ignore"`       |
+| 检查完整 XLSB 模型但不写回 | `sourceRetention: "discard"`     | 可编辑内存模型和保真计数                   | 不保留原始包/模型快照，无法逐字节直通未修改文件                |
+| 导入、校验、分析或转换行值 | `Stream.readRows(input)`         | 非空行、稀疏缓存值、工作表身份、日期       | 没有可编辑工作簿、公式表达式、单元格样式、合并、批注或写回能力 |
+
+```typescript
+import { Stream, Workbook } from "documonster/excel";
+
+const editable = Workbook.create();
+await Workbook.read(editable, bytes); // 最完整的表示，兼容性默认值
+
+const compact = Workbook.create();
+await Workbook.read(compact, bytes, {
+  blankCells: "skip",
+  sourceRetention: "discard" // 仅 XLSB
+});
+
+for await (const row of Stream.readRows(bytes)) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
+```
+
+这些控制项可以组合，但并非彼此别名。`blankCells` 决定哪些单元格进入可变模型；
+`sourceRetention` 决定 XLSB 读取是否保留直通状态；`Stream.readRows` 则选择完全不同的只读
+表示。投影中的公式单元格只暴露文件里存储的缓存结果，不会重新计算；如果工作簿保存时未执行
+最新计算，缓存值可能已经过期。
+
+对于 XLSX，`Stream.readRows` 投影既有的增量式 `Stream.WorkbookReader`，每行产出后即可释放
+其临时对象。对于 XLSB，它直接读取 BIFF12 值、按需解压包部件，并避免构建工作簿/工作表/
+单元格模型。由于 ZIP 中央目录需要随机访问，生成器生命周期内仍会保留 XLSB 压缩输入字节，
+以及共享字符串、样式和当前解压的工作表。无论哪种格式，调用方自己保存的行值都会继续存活；
+如果把所有产出行重新收集到数组里，低分配读取也无法保持较低常驻内存。
+
+这些是性能选择，不是安全限制。处理不受信任输入时仍应验证输入大小，并使用 `maxRows` 和
+`maxCols`；投影或流式 API 用于降低正常工作集成本。
 
 ### XLSB 文件
 
@@ -147,8 +191,8 @@ XLSX 读取和 `Stream.WorkbookReader` 也使用相同的 `blankCells` 语义：
 有损重建。
 
 导入、校验、分析和 CSV 导出应优先使用 `Stream.readRows`。它同时支持 XLSX 与 XLSB，
-只输出非空行的缓存值，并且不构建可变的 Workbook/Worksheet/Row/Cell 对象图。这是最低
-内存路径；需要编辑、检查样式或进行保真写回时，应使用 `Workbook.read`。
+只输出非空行的缓存值，并且不构建可变工作簿对象图。这是最低内存路径；需要编辑、检查样式
+或进行保真写回时，应使用 `Workbook.read`。
 
 显式命名空间提供完整的格式专用 IO 接口：
 
@@ -1338,7 +1382,8 @@ for await (const worksheet of reader) {
 ```
 
 如果只需要行值，请使用格式无关的投影。它会检测 XLSX/XLSB 字节输入（Node.js 下也
-检测文件扩展名），返回公式缓存结果、跳过空行，并且每次只保留当前行：
+检测文件扩展名），返回公式缓存结果、跳过空行，并且除非调用方主动保存，否则不会保留
+已经产出的行：
 
 ```typescript
 import { Stream } from "documonster/excel";
@@ -1349,7 +1394,8 @@ for await (const row of Stream.readRows("large-file.xlsb")) {
 ```
 
 `Stream.WorkbookReader` 仍是功能更丰富、提供带样式单元格和行句柄的 XLSX 专用读取器；
-它也支持 `blankCells: "skip"`，避免创建无值单元格。
+它也支持 `blankCells: "skip"`，避免创建无值单元格。`Stream.readRows` 不是编辑器，
+也不暴露公式表达式或样式；它存在的目的正是避免为这些能力付费。
 
 ### 流式写入器
 

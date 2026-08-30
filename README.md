@@ -16,6 +16,38 @@ Documonster is a zero-dependency TypeScript toolkit for spreadsheets and documen
 - **Cross-Platform** — Node.js 22.13+, Bun, Chrome 89+, Firefox 102+, Safari 14.1+
 - **ESM only** — Native ES Modules with full tree-shaking; CommonJS consumers `require()` it unchanged on Node >= 22.13
 
+## Performance Philosophy — Materialize Only What You Need
+
+Document formats are compact containers; editable object models are not. A file with a few
+kilobytes of compressed records can expand into hundreds of megabytes when every row, cell,
+style, relationship, and compatibility snapshot becomes a JavaScript object. Documonster
+therefore treats parsing as a choice of representation rather than a single all-or-nothing
+operation:
+
+- **Keep the rich model for editing and fidelity.** Existing APIs retain their compatible,
+  lossless defaults.
+- **Project values for data pipelines.** A consumer that only imports, validates, analyzes, or
+  converts rows should not pay for mutable document objects it will never use.
+- **Make retention explicit.** Sources, snapshots, caches, and decompressed package parts have
+  different lifetimes and are released as soon as their guarantees are no longer requested.
+- **Reuse compact references.** Shared tables, sparse arrays, direct record views, and indexed
+  lookups avoid duplicating equivalent data on hot paths.
+- **Measure the whole cost.** Performance work is evaluated with latency, CPU time, throughput,
+  sampled peak RSS/heap/external memory, retained memory after GC, and p50/p95 distributions.
+
+Excel is the first module to expose the full policy. `Workbook.read` builds an editable XLSX or
+XLSB model; `blankCells: "skip"` omits value-less cells; XLSB
+`sourceRetention: "discard"` releases byte-passthrough state; and `Stream.readRows` yields only
+cached row values without constructing a workbook. Each lower-memory mode trades away a specific
+capability rather than silently changing the default. The same separation — rich model,
+purpose-built projection, explicit lifetime, measured tradeoffs — is the design direction for
+CSV, PDF, Word, and other modules when a real workload justifies it.
+
+Streaming and low allocation are related but not identical. A stream can still accumulate data
+if a consumer ignores backpressure, and a random-access ZIP format may need to retain its
+compressed source even while decompressed parts are processed lazily. Module documentation names
+these boundaries instead of promising constant memory where the format cannot provide it.
+
 ## Modules
 
 Documonster is organized into nine standalone modules. Each module has its own documentation and runnable examples.
@@ -24,7 +56,8 @@ Documonster is organized into nine standalone modules. Each module has its own d
 
 Create, read, and modify Excel spreadsheets with full XLSX styling, formulas,
 images, and streaming support, plus zero-dependency XLSB cells, styles,
-formulas, streaming, autodetection, and strict fidelity safeguards.
+formulas, streaming, autodetection, strict fidelity safeguards, and
+allocation-light row projections with explicit source-retention controls.
 
 - [Documentation](src/modules/excel/README.md) | [中文](src/modules/excel/README_zh.md)
 - [Examples](src/modules/excel/examples/)

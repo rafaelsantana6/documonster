@@ -621,6 +621,74 @@ Rules when writing documentation:
 - A member a comment names _in order to say it is absent_ goes in that script's
   `DELIBERATELY_ABSENT` map, keyed by file, and is documented there.
 
+## Document IO Performance Philosophy
+
+Optimize document processing by controlling **representation and lifetime**, not by hiding
+allocations behind a faster parser. A compressed file, a read-only value projection, and a mutable
+round-trip model are different products with different costs. Preserve those distinctions in every
+module.
+
+### Representation ladder
+
+1. **Container/source** — compressed bytes, entry directory, relationships, shared tables.
+2. **Projection** — the smallest immutable data shape required by a sequential workload.
+3. **Streaming handles** — transient structured objects valid for the current entry/page/row.
+4. **Mutable document model** — random access, editing, rich metadata, and serialization.
+5. **Fidelity snapshot** — original bytes or opaque state needed for unchanged passthrough and
+   strict change detection.
+
+Do not construct level 4 or retain level 5 when a public operation only promises level 2. Do not
+pretend level 2 can later perform level-4 operations. The caller chooses the capability explicitly.
+
+Excel is the reference implementation:
+
+- `Workbook.read` builds the rich mutable model and keeps compatible defaults.
+- `blankCells: "skip"` removes value-less cells from that model and records the fidelity loss.
+- XLSB `sourceRetention: "discard"` keeps the model but releases passthrough bytes/snapshot state.
+- `Stream.readRows` is a format-neutral value projection. XLSX adapts its streaming reader; XLSB
+  parses BIFF12 cached values directly.
+
+### Rules for future optimized paths
+
+- **Keep defaults compatible.** A performance optimization must not silently weaken fidelity,
+  change value semantics, or remove editable state from an existing API.
+- **Name the lost capability.** Prefer an option or separate projection API whose type makes clear
+  whether styles, formulas, annotations, layout, or writeback are absent.
+- **Release by phase.** Extract container parts on demand, release consumed decompressed data, and
+  avoid retaining snapshots for callers that opted out. Document source bytes that a random-access
+  format must keep.
+- **Use compact identity.** Reuse shared tables and indexes; use sparse arrays or direct byte views
+  when they match the format. Never share mutable public cell/row objects merely to save memory.
+- **Avoid per-record helpers on hot paths.** Reuse views/scratch storage, precompute repeated
+  predicates, index repeated searches, and grow output buffers geometrically. Validate bounds at
+  the owning parser boundary.
+- **Honor backpressure.** Streaming limits live data only when producers await the sink and callers
+  do not collect every yielded item.
+- **Preserve strict loss reporting.** Skipped or downgraded state must remain counted after source
+  retention is discarded. A later write fails unless the existing explicit lossy opt-in permits it.
+- **Do not generalize prematurely.** Reuse the benchmark/lifetime pattern across CSV, PDF, Word,
+  Archive, and other modules, but add a common data abstraction only when at least two real formats
+  share the same semantics.
+
+### Performance evidence
+
+Use `scripts/lib/performance-benchmark.ts` for new document hot paths. Measure the operation that a
+consumer actually performs and record:
+
+- latency, CPU user/system/total time, CPU utilization, and throughput;
+- sampled peak RSS, heap, external, and ArrayBuffer memory;
+- retained memory after an explicit GC boundary when GC is available;
+- warmups, individual samples, and p50/p95/max distributions in JSON.
+
+Sequential scenarios report peak deltas because they share one process. Use isolated subprocesses
+when comparing absolute RSS or implementations with different module baselines. At least 20 measured
+samples are needed before nearest-rank p95 differs from the maximum. Private corpora may be measured
+locally but must never enter the repository.
+
+Every optimized representation needs tests for value equivalence, limits, early iterator exit,
+caller-retained output, browser behavior, and fidelity/write consequences. A lower benchmark number
+does not compensate for a semantic regression.
+
 ## Code Style
 
 - **Type-only imports**: `import type { Foo } from "..."`
