@@ -1,7 +1,15 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { Cell, Column, Row, Table, Workbook, Worksheet } from "../dist/esm/modules/excel/index.js";
+import {
+  Cell,
+  Column,
+  Row,
+  Stream,
+  Table,
+  Workbook,
+  Worksheet
+} from "../dist/esm/modules/excel/index.js";
 import type {
   CellValueInput,
   WorkbookFormat,
@@ -66,7 +74,7 @@ for (const format of ["xlsx", "xlsb"] as const) {
     })
   );
 
-  if (format === "xlsb" && trailingBlankRows > 0) {
+  if (trailingBlankRows > 0) {
     results.push(
       await measure(`synthetic/${format}/read-skip-blank`, initialBytes.byteLength, async () => {
         const loaded = Workbook.create();
@@ -75,7 +83,35 @@ for (const format of ["xlsx", "xlsb"] as const) {
         return loaded;
       })
     );
+    if (format === "xlsb") {
+      results.push(
+        await measure(
+          `synthetic/${format}/read-skip-blank-discard-source`,
+          initialBytes.byteLength,
+          async () => {
+            const loaded = Workbook.create();
+            await Workbook.read(loaded, initialBytes, {
+              blankCells: "skip",
+              sourceRetention: "discard"
+            });
+            assertLoadedWorkbook(loaded, rows, trailingBlankRows, "skip");
+            return loaded;
+          }
+        )
+      );
+    }
   }
+  results.push(
+    await measure(`synthetic/${format}/read-value-rows`, initialBytes.byteLength, async () => {
+      const summary = await consumeValueRows(initialBytes);
+      if (summary.rowCount !== rows + 3 || summary.firstValue !== "Id") {
+        throw new Error(
+          `${format.toUpperCase()} value-row benchmark changed synthetic contents: ${JSON.stringify(summary)}`
+        );
+      }
+      return summary;
+    })
+  );
 }
 
 for (const fixturePath of fixturePaths) {
@@ -93,6 +129,34 @@ for (const fixturePath of fixturePaths) {
       })
     );
   }
+  const expected = await inspectFixture(bytes, "skip");
+  results.push(
+    await measure(
+      `fixture/${fixture}/read-skip-blank-discard-source`,
+      bytes.byteLength,
+      async () => {
+        const loaded = Workbook.create();
+        await Workbook.read(loaded, bytes, {
+          blankCells: "skip",
+          sourceRetention: "discard"
+        });
+        assertFixture(loaded, expected);
+        return loaded;
+      }
+    )
+  );
+  results.push(
+    await measure(`fixture/${fixture}/read-value-rows`, bytes.byteLength, async () => {
+      const summary = await consumeValueRows(bytes);
+      if (
+        summary.rowCount !== expected.actualRowCount ||
+        JSON.stringify(summary.firstRow) !== JSON.stringify(expected.header)
+      ) {
+        throw new Error("XLSB value-row benchmark changed fixture contents");
+      }
+      return summary;
+    })
+  );
 }
 
 const report = roundBenchmarkReport(
@@ -278,6 +342,25 @@ function assertFixture(workbook: Workbook.Handle, expected: FixtureExpectation):
   }
 }
 
+async function consumeValueRows(bytes: Uint8Array): Promise<{
+  rowCount: number;
+  firstValue: unknown;
+  firstRow: unknown[];
+  lastRowNumber: number;
+}> {
+  let rowCount = 0;
+  let firstRow: unknown[] = [];
+  let lastRowNumber = 0;
+  for await (const row of Stream.readRows(bytes)) {
+    rowCount++;
+    if (rowCount === 1) {
+      firstRow = row.values;
+    }
+    lastRowNumber = row.rowNumber;
+  }
+  return { rowCount, firstValue: firstRow[0], firstRow, lastRowNumber };
+}
+
 function printReport(items: readonly PerformanceBenchmarkResult[]): void {
   const headers = [
     "scenario",
@@ -285,10 +368,10 @@ function printReport(items: readonly PerformanceBenchmarkResult[]): void {
     "CPU p50/p95 ms",
     "CPU p95 %",
     "MiB/s",
-    "peak RSS p95 MiB",
-    "peak heap p95 MiB",
-    "peak ext p95 MiB",
-    "peak AB p95 MiB",
+    "peak ΔRSS p95 MiB",
+    "peak Δheap p95 MiB",
+    "peak Δext p95 MiB",
+    "peak ΔAB p95 MiB",
     "retained heap p50 MiB"
   ];
   const rows = items.map(item => [

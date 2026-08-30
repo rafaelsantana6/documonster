@@ -37,6 +37,7 @@ export interface BenchmarkSample {
   cpuSystemMs: number;
   cpuTotalMs: number;
   cpuPercent: number;
+  peakMemoryBytes: MemorySnapshot;
   peakMemoryDeltaBytes: MemorySnapshot;
   retainedMemoryDeltaBytes: MemorySnapshot;
 }
@@ -53,6 +54,7 @@ export interface PerformanceBenchmarkResult {
   cpuSystemMs: Distribution;
   cpuTotalMs: Distribution;
   cpuPercent: Distribution;
+  peakMemoryMiB: MemoryDistribution;
   peakMemoryDeltaMiB: MemoryDistribution;
   retainedMemoryDeltaMiB: MemoryDistribution;
   samples: BenchmarkSample[];
@@ -174,6 +176,7 @@ export async function runPerformanceBenchmark<T>(
       cpuSystemMs,
       cpuTotalMs,
       cpuPercent: durationMs > 0 ? (cpuTotalMs / durationMs) * 100 : 0,
+      peakMemoryBytes: peak,
       peakMemoryDeltaBytes: subtractMemory(peak, before, true),
       retainedMemoryDeltaBytes: subtractMemory(retained, before, false)
     });
@@ -199,6 +202,7 @@ export async function runPerformanceBenchmark<T>(
     cpuSystemMs: summarizeDistribution(samples.map(sample => sample.cpuSystemMs)),
     cpuTotalMs: summarizeDistribution(samples.map(sample => sample.cpuTotalMs)),
     cpuPercent: summarizeDistribution(samples.map(sample => sample.cpuPercent)),
+    peakMemoryMiB: summarizeMemory(samples, "peakMemoryBytes"),
     peakMemoryDeltaMiB: summarizeMemory(samples, "peakMemoryDeltaBytes"),
     retainedMemoryDeltaMiB: summarizeMemory(samples, "retainedMemoryDeltaBytes"),
     samples
@@ -230,7 +234,7 @@ export function roundBenchmarkReport(report: BenchmarkReport, digits = 3): Bench
 
 function summarizeMemory(
   samples: readonly BenchmarkSample[],
-  field: "peakMemoryDeltaBytes" | "retainedMemoryDeltaBytes"
+  field: "peakMemoryBytes" | "peakMemoryDeltaBytes" | "retainedMemoryDeltaBytes"
 ): MemoryDistribution {
   return {
     rss: summarizeDistribution(samples.map(sample => toMiB(sample[field].rss))),

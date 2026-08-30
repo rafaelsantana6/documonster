@@ -40,5 +40,7 @@ describe("performance benchmark helpers", () => {
     expect(result.cpuTotalMs.min).toBeGreaterThanOrEqual(0);
     expect(result.peakMemoryDeltaMiB.rss.min).toBeGreaterThanOrEqual(0);
     expect(result.peakMemoryDeltaMiB.arrayBuffers.min).toBeGreaterThanOrEqual(0);
+    expect(result.peakMemoryMiB.rss.min).toBeGreaterThan(0);
+    expect(result.peakMemoryMiB.heapUsed.min).toBeGreaterThan(0);
   });
 });
