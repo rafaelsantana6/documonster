@@ -568,6 +568,11 @@ export interface XlsxReadOptions {
    */
   maxCols?: number;
   /**
+   * Keep value-less cells and their styles (default), or skip them while parsing to reduce
+   * worksheet memory and CPU usage. Value cells and their styles are always preserved.
+   */
+  blankCells?: "keep" | "skip";
+  /**
    * List of worksheet XML node names to skip while parsing (e.g.
    * `"dataValidations"`, `"conditionalFormatting"`). Use for workbooks that
    * contain corrupted or unsupported elements you want to ignore.
@@ -599,6 +604,8 @@ export type XlsxTemplateMode = "preserve" | "strict";
  * callers who subclass `XLSX` to pass through private flags.
  */
 export interface XlsxWriteOptions {
+  /** Reject lossy state by default, or omit it with `ignore`. */
+  unsupported?: "error" | "ignore";
   /** ZIP archive options (compression level, timestamps, ...). */
   zip?: ZipWriterOptions;
   /**
@@ -4973,6 +4980,7 @@ function escapeAttr(value: string): string {
  */
 class XLSX<TWorkbook extends Workbook = Workbook> {
   declare public workbook: TWorkbook;
+  private skippedBlankCellCount = 0;
 
   static RelType = RelType;
 
@@ -5033,6 +5041,12 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
    * Shared by both Node.js write() and browser writeBuffer()
    */
   protected async writeToZip(zip: IZipWriter, options?: XlsxWriteOptions): Promise<void> {
+    if (this.skippedBlankCellCount > 0 && (options?.unsupported ?? "error") !== "ignore") {
+      throw new ExcelNotSupportedError(
+        "Write XLSX workbook",
+        `${this.skippedBlankCellCount} styled blank cell(s) skipped at read time. Pass unsupported: "ignore" to opt into lossy output`
+      );
+    }
     const model = getWorkbookModel(this.workbook);
     this.prepareModel(model, options);
     this.prepareChartsheets(model);
@@ -5298,7 +5312,8 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
       externalLinkRelsByIndex: {} as Record<number, ExternalLinkRelsEntry[]>,
       // Chartsheets keyed by sheet number
       chartsheets: {} as Record<number, any>,
-      chartsheetRels: {} as Record<number, any[]>
+      chartsheetRels: {} as Record<number, any[]>,
+      skippedBlankCellCount: 0
     };
   }
 
@@ -5514,6 +5529,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     }
 
     await this.reconcile(model, options);
+    this.skippedBlankCellCount = model.skippedBlankCellCount;
     setWorkbookModel(this.workbook, model);
     return this.workbook;
   }
@@ -6254,6 +6270,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
       throw new XlsxParseError(path, "Failed to parse worksheet");
     }
     worksheet.sheetNo = sheetNo;
+    model.skippedBlankCellCount += xform.skippedBlankCells;
     model.worksheetHash[path] = worksheet;
     model.worksheets.push(worksheet);
   }
@@ -6616,6 +6633,7 @@ class XLSX<TWorkbook extends Workbook = Workbook> {
     }
 
     await this.reconcile(model, options);
+    this.skippedBlankCellCount = model.skippedBlankCellCount;
     setWorkbookModel(this.workbook, model);
     return this.workbook;
   }

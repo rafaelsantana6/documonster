@@ -3,7 +3,7 @@
  *
  * Includes byte and cross-platform stream IO plus the XLSB-specific option types.
  */
-export { read, readStream, toBuffer, toStream, writeStream } from "@excel/core/xlsb-io";
+export { read, readRows, readStream, toBuffer, toStream, writeStream } from "@excel/core/xlsb-io";
 export type {
   XlsbInputStream,
   XlsbReadable,
@@ -12,3 +12,4 @@ export type {
   XlsbStreamOptions,
   XlsbWriteOptions
 } from "@excel/core/xlsb-io";
+export type { XlsbValueReadOptions, XlsbValueRow } from "@excel/core/xlsb-io";

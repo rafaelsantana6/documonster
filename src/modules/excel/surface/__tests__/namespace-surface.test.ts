@@ -96,6 +96,8 @@ describe("documonster/excel namespace surface", () => {
       "toStream",
       "read",
       "readFile",
+      "readRows",
+      "readRowsFile",
       "writeFile",
       "readStream",
       "writeStream"
@@ -104,6 +106,10 @@ describe("documonster/excel namespace surface", () => {
         "function"
       );
     }
+  });
+
+  it("Stream namespace exposes the value-row reader", () => {
+    expect(typeof Excel.Stream.readRows).toBe("function");
   });
 
   it("Cell namespace exposes value + style facade members", () => {
@@ -274,6 +280,7 @@ describe("documonster/excel namespace surface", () => {
   it("Stream namespace exposes the streaming classes + handle ops", () => {
     expect(typeof Excel.Stream.WorkbookWriter).toBe("function"); // class
     expect(typeof Excel.Stream.WorkbookReader).toBe("function"); // class
+    expect(typeof Excel.Stream.readRows).toBe("function");
     expect(typeof Excel.Stream.setCellValue).toBe("function");
     expect(typeof Excel.Stream.commitRow).toBe("function");
   });

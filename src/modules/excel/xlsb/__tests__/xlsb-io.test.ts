@@ -1,6 +1,6 @@
 import { ZipParser } from "@archive/unzip/zip-parser";
 import { ZipArchive } from "@archive/zip/zip-archive";
-import { Cell, Column, DefinedNames, Row, Table, Workbook, Worksheet, Xlsb } from "@excel";
+import { Cell, Column, DefinedNames, Row, Stream, Table, Workbook, Worksheet, Xlsb } from "@excel";
 import { colCache } from "@excel/utils/col-cache";
 import {
   createBinaryWriter,
@@ -9,6 +9,7 @@ import {
   writeRecord
 } from "@excel/xlsb/binary";
 import { XlsbRecordType } from "@excel/xlsb/record-types";
+import type { XlsbValueRow } from "@excel/xlsb/value-reader";
 import { theme1Xml } from "@excel/xlsx/xml/theme1";
 import { describe, expect, it } from "vitest";
 
@@ -73,6 +74,19 @@ describe("XLSB IO", () => {
 
     expect([...(await Workbook.toBuffer(skipped, { format: "xlsb" }))]).toEqual([...bytes]);
 
+    const discarded = Workbook.create();
+    await Workbook.read(discarded, bytes, {
+      format: "xlsb",
+      blankCells: "skip",
+      sourceRetention: "discard"
+    });
+    await expect(Workbook.toBuffer(discarded, { format: "xlsb" })).rejects.toThrow(
+      "5003 styled blank cell(s) skipped at read time"
+    );
+    await expect(
+      Workbook.toBuffer(discarded, { format: "xlsb", unsupported: "ignore" })
+    ).resolves.toBeInstanceOf(Uint8Array);
+
     Cell.setValue(skippedSheet, "A2", "edited");
     await expect(Workbook.toBuffer(skipped, { format: "xlsb" })).rejects.toThrow(
       "5003 styled blank cell(s) skipped at read time"
@@ -114,6 +128,43 @@ describe("XLSB IO", () => {
     await expect(Workbook.toBuffer(loaded, { format: "xlsb" })).rejects.toThrow(
       "1 styled blank cell(s) skipped at read time"
     );
+  });
+
+  it("projects non-empty rows without materializing styled blank cells", async () => {
+    const source = Workbook.create();
+    const sheet = Workbook.addWorksheet(source, "Data");
+    Cell.setValue(sheet, "A1", "name");
+    Cell.setValue(sheet, "B2", 12.5);
+    Cell.setValue(sheet, "C3", { formula: "B2*2", result: 25 });
+    Cell.setValue(sheet, "D3", new Date("2026-08-29T00:00:00.000Z"));
+    for (let row = 4; row <= 5_003; row++) {
+      Cell.setStyle(sheet, `A${row}`, { numFmt: "0.00" });
+    }
+    const bytes = await Xlsb.toBuffer(source, { zip: { reproducible: true } });
+
+    const rows: XlsbValueRow[] = [];
+    for await (const row of Xlsb.readRows(bytes)) {
+      rows.push(row);
+    }
+
+    expect(rows).toHaveLength(3);
+    expect(rows.map(row => [row.sheetName, row.rowNumber, row.values])).toEqual([
+      ["Data", 1, ["name"]],
+      ["Data", 2, [undefined, 12.5]],
+      ["Data", 3, [undefined, undefined, 25, new Date("2026-08-29T00:00:00.000Z")]]
+    ]);
+
+    const limited: XlsbValueRow[] = [];
+    for await (const row of Xlsb.readRows(bytes, { maxRows: 2, maxCols: 1 })) {
+      limited.push(row);
+    }
+    expect(limited.map(row => row.values)).toEqual([["name"]]);
+
+    const detected: unknown[][] = [];
+    for await (const row of Stream.readRows(bytes)) {
+      detected.push(row.values);
+    }
+    expect(detected).toEqual(rows.map(row => row.values));
   });
 
   it("round-trips scalar cells, dates, number formats, sheet state, dimensions and merges", async () => {

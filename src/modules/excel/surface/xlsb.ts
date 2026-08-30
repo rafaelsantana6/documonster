@@ -6,6 +6,8 @@
 export {
   read,
   readFile,
+  readRows,
+  readRowsFile,
   readStream,
   toBuffer,
   toStream,
@@ -20,3 +22,4 @@ export type {
   XlsbStreamOptions,
   XlsbWriteOptions
 } from "@excel/core/xlsb-io";
+export type { XlsbValueReadOptions, XlsbValueRow } from "@excel/core/xlsb-io";

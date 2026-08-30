@@ -50,6 +50,12 @@ import { parseXml, findChildren, attr, textContent } from "@xml/dom";
 export interface XlsbReadOptions extends XlsbWorksheetReadOptions {
   /** Interpret string input as base64-encoded XLSB bytes. */
   base64?: boolean;
+  /**
+   * Retain the source package and a model snapshot for byte-exact passthrough of an unchanged
+   * workbook (default), or discard them after parsing to minimize retained memory. A workbook
+   * loaded with `discard` is rebuilt if written and still receives strict fidelity checks.
+   */
+  sourceRetention?: "preserve" | "discard";
 }
 
 /** Controls XLSB fidelity checks and ZIP package generation. */
@@ -71,7 +77,7 @@ export interface XlsbStreamOptions extends XlsbWriteOptions {
   highWaterMark?: number;
 }
 
-interface Relationship {
+export interface Relationship {
   id: string;
   type: string;
   target: string;
@@ -85,14 +91,21 @@ interface XlsbLoadState {
   unsupportedParts: string[];
   unsupportedRecords: string[];
   unsupportedSettings: string[];
-  originalBytes: Uint8Array;
-  modelSnapshot: WorkbookModel;
+  originalBytes?: Uint8Array;
+  modelSnapshot?: WorkbookModel;
 }
 
 interface DiscoveredTablePart {
   relationId: string;
   path: string;
   data: Uint8Array;
+}
+
+export interface XlsbPackageParts {
+  parser: ZipParser;
+  paths: string[];
+  pathByLowercase: Map<string, string>;
+  extracted: Map<string, Uint8Array>;
 }
 
 const loadedXlsbState = new WeakMap<WorkbookData, XlsbLoadState>();
@@ -103,19 +116,21 @@ export async function readXlsb(
   options: XlsbReadOptions = {}
 ): Promise<WorkbookData> {
   const bytes = normalizeInput(input, options);
-  let files: Map<string, Uint8Array>;
+  let files: XlsbPackageParts;
   try {
-    files = await new ZipParser(bytes).extractAll();
+    files = openPackageParts(bytes);
   } catch (cause) {
     throw new XlsbParseError("XLSB package", "the input is not a valid ZIP package", { cause });
   }
 
-  const workbookPackagePart = findPart(files, "xl/workbook.bin");
+  const workbookPackagePart = await findPart(files, "xl/workbook.bin");
   if (!workbookPackagePart) {
     throw new XlsbParseError("XLSB package", "missing required part xl/workbook.bin");
   }
   const workbookBytes = workbookPackagePart.data;
-  const workbookRels = parseRelationships(findPart(files, "xl/_rels/workbook.bin.rels")?.data);
+  const workbookRels = parseRelationships(
+    (await findPart(files, "xl/_rels/workbook.bin.rels"))?.data
+  );
   const relationshipById = new Map(workbookRels.map(relation => [relation.id, relation]));
   const workbookPart = parseWorkbookPart(workbookBytes);
   const sharedStringsRelation = workbookRels.find(relation =>
@@ -128,16 +143,20 @@ export async function readXlsb(
   const stylesPath = stylesRelation
     ? resolveRelationshipTarget("xl/workbook.bin", stylesRelation.target)
     : "xl/styles.bin";
-  const stylesPart = findPart(files, stylesPath);
+  const stylesPart = await findPart(files, stylesPath);
   const actualStylesPath = stylesPart?.path ?? stylesPath;
   const styleTable = parseStyles(stylesPart?.data);
-  const sharedStringsPart = findPart(files, sharedStringsPath);
+  const sharedStringsPart = await findPart(files, sharedStringsPath);
   const actualSharedStringsPath = sharedStringsPart?.path ?? sharedStringsPath;
   const sharedStringsBytes = sharedStringsPart?.data;
   const sharedStringTable = sharedStringsBytes
     ? parseSharedStrings(sharedStringsBytes, styleTable.fonts)
     : { values: [], hasUnsupportedFormatting: false, unsupportedRecordTypes: [] };
   const sharedStrings = sharedStringTable.values;
+  releasePart(files, workbookPackagePart.path);
+  releasePart(files, "xl/_rels/workbook.bin.rels");
+  releasePart(files, actualStylesPath);
+  releasePart(files, actualSharedStringsPath);
   const sheetNames = workbookPart.sheets.map(sheet => sheet.name);
   const baseFormulaContext = {
     sheetNames,
@@ -152,14 +171,15 @@ export async function readXlsb(
       continue;
     }
     const expectedPath = resolveRelationshipTarget("xl/workbook.bin", relation.target);
-    const sheetPart = findPart(files, expectedPath);
+    const sheetPart = await findPart(files, expectedPath);
     if (!sheetPart) {
       continue;
     }
     const worksheetRelationships = parseRelationshipsOptional(
-      findPart(files, relationshipPartPath(sheetPart.path))?.data
+      (await findPart(files, relationshipPartPath(sheetPart.path)))?.data
     );
-    const tableParts = parseWorksheetTableRelationIds(sheetPart.data).map(relationId => {
+    const tableParts: DiscoveredTablePart[] = [];
+    for (const relationId of parseWorksheetTableRelationIds(sheetPart.data)) {
       const tableRelationship = worksheetRelationships.find(
         worksheetRelationship =>
           worksheetRelationship.id === relationId && worksheetRelationship.type.endsWith("/table")
@@ -171,7 +191,7 @@ export async function readXlsb(
         );
       }
       const tablePath = resolveRelationshipTarget(sheetPart.path, tableRelationship.target);
-      const tablePart = findPart(files, tablePath);
+      const tablePart = await findPart(files, tablePath);
       if (!tablePart) {
         throw new XlsbParseError("XLSB package", `missing table part ${tablePath}`);
       }
@@ -183,8 +203,8 @@ export async function readXlsb(
         range: table.model.tableRef ?? table.model.ref,
         columns: table.model.columns.map(column => column.name)
       });
-      return { relationId, path: tablePart.path, data: tablePart.data };
-    });
+      tableParts.push({ relationId, path: tablePart.path, data: tablePart.data });
+    }
     discoveredTables.set(sheetOrder, tableParts);
   }
 
@@ -192,8 +212,10 @@ export async function readXlsb(
   parsed.properties.date1904 = workbookPart.date1904;
   parsed.views = workbookPart.views;
   setDefaultFont(parsed, styleTable.defaultFont);
-  applyCoreProperties(parsed, findPart(files, "docProps/core.xml")?.data);
-  applyAppProperties(parsed, findPart(files, "docProps/app.xml")?.data);
+  applyCoreProperties(parsed, (await findPart(files, "docProps/core.xml"))?.data);
+  applyAppProperties(parsed, (await findPart(files, "docProps/app.xml"))?.data);
+  releasePart(files, "docProps/core.xml");
+  releasePart(files, "docProps/app.xml");
 
   let cachedFormulaCount = 0;
   let skippedBlankCellCount = 0;
@@ -238,12 +260,12 @@ export async function readXlsb(
         `sheet ${descriptor.name} uses unsupported relationship type ${relation.type}`
       );
     }
-    const sheetPart = findPart(files, path);
+    const sheetPart = await findPart(files, path);
     const actualPath = sheetPart?.path ?? path;
     worksheetPaths.push(actualPath);
     const relationshipsPath = relationshipPartPath(actualPath);
     const worksheetRelationships = parseRelationshipsOptional(
-      findPart(files, relationshipsPath)?.data
+      (await findPart(files, relationshipsPath))?.data
     );
     if (worksheetRelationships.length > 0) {
       worksheetRelationshipPaths.push(relationshipsPath);
@@ -297,7 +319,9 @@ export async function readXlsb(
       unsupportedSettings.push(
         ...table.unsupportedSettings.map(setting => `${descriptor.name}: ${setting}`)
       );
+      releasePart(files, tablePart.path);
     }
+    discoveredTables.delete(sheetOrder);
     const result = parseWorksheetPart(
       worksheet,
       sheetBytes,
@@ -330,7 +354,7 @@ export async function readXlsb(
     worksheetTables.push(tableModels);
     if (commentsRelationship) {
       const commentsPath = resolveRelationshipTarget(actualPath, commentsRelationship.target);
-      const commentsPart = findPart(files, commentsPath);
+      const commentsPart = await findPart(files, commentsPath);
       if (!commentsPart) {
         throw new XlsbParseError("XLSB package", `missing comments part ${commentsPath}`);
       }
@@ -353,7 +377,7 @@ export async function readXlsb(
       let vmlBytes: Uint8Array | undefined;
       if (linkedVmlRelationship) {
         const vmlPath = resolveRelationshipTarget(actualPath, linkedVmlRelationship.target);
-        const vmlPart = findPart(files, vmlPath);
+        const vmlPart = await findPart(files, vmlPath);
         if (!vmlPart) {
           throw new XlsbParseError("XLSB package", `missing VML drawing part ${vmlPath}`);
         }
@@ -361,13 +385,20 @@ export async function readXlsb(
         vmlBytes = vmlPart.data;
       }
       await applyCommentsToWorksheet(worksheet, comments, vmlBytes);
+      releasePart(files, commentsPart.path);
+      if (linkedVmlRelationship) {
+        releasePart(files, resolveRelationshipTarget(actualPath, linkedVmlRelationship.target));
+      }
     }
+    releasePart(files, actualPath);
+    releasePart(files, relationshipsPath);
   }
 
   const parsedModel = getWorkbookModel(parsed);
-  const themePart = findPart(files, "xl/theme/theme1.xml");
+  const themePart = await findPart(files, "xl/theme/theme1.xml");
   if (themePart) {
     parsedModel.themes = { theme1: decodeBytesToString(themePart.data) };
+    releasePart(files, themePart.path);
   }
   parsedModel.definedNames = workbookPart.definedNames;
   parsedModel.calcProperties = workbookPart.calcProperties;
@@ -377,6 +408,7 @@ export async function readXlsb(
     worksheet.tables = worksheetTables[index] ?? [];
   });
   setWorkbookModel(workbook, parsedModel);
+  const preserveSource = (options.sourceRetention ?? "preserve") === "preserve";
   loadedXlsbState.set(workbook, {
     cachedFormulaCount,
     skippedBlankCellCount,
@@ -388,8 +420,12 @@ export async function readXlsb(
     ].sort(),
     unsupportedRecords,
     unsupportedSettings,
-    originalBytes: bytes.slice(),
-    modelSnapshot: structuredClone(getWorkbookModel(workbook))
+    ...(preserveSource
+      ? {
+          originalBytes: bytes.slice(),
+          modelSnapshot: structuredClone(getWorkbookModel(workbook))
+        }
+      : {})
   });
   return workbook;
 }
@@ -639,7 +675,12 @@ function originalXlsbIfUnchanged(
   options: XlsbWriteOptions
 ): Uint8Array | undefined {
   const state = loadedXlsbState.get(workbook);
-  if (!state || options.zip || !modelsEqual(getWorkbookModel(workbook), state.modelSnapshot)) {
+  if (
+    !state?.originalBytes ||
+    !state.modelSnapshot ||
+    options.zip ||
+    !modelsEqual(getWorkbookModel(workbook), state.modelSnapshot)
+  ) {
     return undefined;
   }
   return state.originalBytes.slice();
@@ -755,25 +796,50 @@ function addFeature(target: string[], value: unknown, label: string): void {
   }
 }
 
-function findPart(
-  files: ReadonlyMap<string, Uint8Array>,
+export function openPackageParts(bytes: Uint8Array): XlsbPackageParts {
+  const parser = new ZipParser(bytes);
+  const paths = parser.listFiles();
+  return {
+    parser,
+    paths,
+    pathByLowercase: new Map(paths.map(path => [path.toLowerCase(), path])),
+    extracted: new Map()
+  };
+}
+
+export async function findPart(
+  files: XlsbPackageParts,
   path: string
-): { path: string; data: Uint8Array } | undefined {
-  const exact = files.get(path);
-  if (exact) {
-    return { path, data: exact };
+): Promise<{ path: string; data: Uint8Array } | undefined> {
+  const actualPath = files.pathByLowercase.get(path.toLowerCase());
+  if (!actualPath) {
+    return undefined;
   }
-  const normalized = path.toLowerCase();
-  for (const [candidate, data] of files) {
-    if (candidate.toLowerCase() === normalized) {
-      return { path: candidate, data };
+  const cached = files.extracted.get(actualPath);
+  if (cached) {
+    return { path: actualPath, data: cached };
+  }
+  try {
+    const data = await files.parser.extract(actualPath);
+    if (!data) {
+      return undefined;
     }
+    files.extracted.set(actualPath, data);
+    return { path: actualPath, data };
+  } catch (cause) {
+    throw new XlsbParseError("XLSB package", `could not extract part ${actualPath}`, { cause });
   }
-  return undefined;
+}
+
+export function releasePart(files: XlsbPackageParts, path: string): void {
+  const actualPath = files.pathByLowercase.get(path.toLowerCase());
+  if (actualPath) {
+    files.extracted.delete(actualPath);
+  }
 }
 
 function findUnsupportedParts(
-  files: ReadonlyMap<string, Uint8Array>,
+  files: XlsbPackageParts,
   worksheetPaths: readonly string[],
   worksheetRelationshipPaths: readonly string[],
   auxiliaryPaths: readonly string[] = []
@@ -795,7 +861,7 @@ function findUnsupportedParts(
     ].map(path => path.toLowerCase())
   );
   const unsupported: string[] = [];
-  for (const path of files.keys()) {
+  for (const path of files.paths) {
     if (path.endsWith("/") || supported.has(path.toLowerCase())) {
       continue;
     }
@@ -824,9 +890,9 @@ function resolveThemeXml(themes: unknown, unsupported: "error" | "ignore"): stri
   );
 }
 
-function normalizeInput(
+export function normalizeInput(
   input: Uint8Array | ArrayBuffer | ArrayBufferView | string,
-  options: XlsbReadOptions
+  options: Pick<XlsbReadOptions, "base64">
 ): Uint8Array {
   if (typeof input === "string") {
     if (!options.base64) {
@@ -846,7 +912,7 @@ function normalizeInput(
   throw new XlsbParseError("XLSB input", "unsupported input type");
 }
 
-function parseRelationships(bytes: Uint8Array | undefined): Relationship[] {
+export function parseRelationships(bytes: Uint8Array | undefined): Relationship[] {
   if (!bytes) {
     throw new XlsbParseError("XLSB package", "missing xl/_rels/workbook.bin.rels");
   }
@@ -874,7 +940,7 @@ function relationshipPartPath(sourcePart: string): string {
   return `${directory}_rels/${name}.rels`;
 }
 
-function resolveRelationshipTarget(sourcePart: string, target: string): string {
+export function resolveRelationshipTarget(sourcePart: string, target: string): string {
   if (target.startsWith("/")) {
     return normalizePath(target.slice(1));
   }

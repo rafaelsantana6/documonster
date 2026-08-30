@@ -15,6 +15,7 @@ import { getCell, getColumn, getRow, getSheetName } from "@excel/core/worksheet-
 import { ExcelNotSupportedError, XlsbParseError } from "@excel/errors";
 import type {
   CellErrorValue,
+  CellValue,
   CellRichTextValue,
   DataValidationOperator,
   DataValidationRule,
@@ -95,6 +96,92 @@ export interface XlsbWorksheetParseResult {
   unsupportedRecordTypes: number[];
 }
 
+/** A compact value projection of one XLSB worksheet row. */
+export interface XlsbWorksheetValueRow {
+  /** One-based worksheet row number. */
+  number: number;
+  /** Zero-based sparse values, matching `Row.getValues`. */
+  values: CellValue[];
+}
+
+/**
+ * Iterate non-empty worksheet rows without constructing Worksheet, Row, Cell, or cell-model
+ * objects. Formula cells expose their cached result, which is the representation suitable for
+ * sequential data processing.
+ */
+export function* iterateWorksheetValueRows(
+  bytes: Uint8Array,
+  sharedStrings: readonly XlsbSharedStringValue[],
+  styleTable: XlsbStyleTable,
+  date1904: boolean,
+  options: Pick<XlsbWorksheetReadOptions, "maxRows" | "maxCols"> = {}
+): Generator<XlsbWorksheetValueRow> {
+  let currentRow = -1;
+  let currentColumn = -1;
+  let values: CellValue[] = [];
+  let hasValues = false;
+
+  const finishRow = (): XlsbWorksheetValueRow | undefined =>
+    currentRow >= 0 && hasValues ? { number: currentRow + 1, values } : undefined;
+
+  for (const record of iterateBiffRecords(bytes, "XLSB worksheet values")) {
+    if (record.type === XlsbRecordType.RowHdr) {
+      const completed = finishRow();
+      if (completed) {
+        yield completed;
+      }
+      const reader = new XlsbBinaryReader(record.data, "BrtRowHdr");
+      currentRow = reader.u32();
+      if (options.maxRows !== undefined && currentRow >= options.maxRows) {
+        return;
+      }
+      currentColumn = -1;
+      values = [];
+      hasValues = false;
+      continue;
+    }
+    if (currentRow < 0 || !isCellRecord(record.type)) {
+      continue;
+    }
+
+    const normalized = normalizeCellRecord(record.type, record.data, currentColumn);
+    currentColumn = normalized.column;
+    if (
+      normalized.type === XlsbRecordType.CellBlank ||
+      (options.maxCols !== undefined && normalized.column >= options.maxCols)
+    ) {
+      continue;
+    }
+    const minimumLength = normalized.payloadOffset + 4;
+    if (normalized.data.length < minimumLength) {
+      throw new XlsbParseError(`cell record ${normalized.type}`, "cell header is truncated");
+    }
+    const styleIndex =
+      normalized.data[normalized.payloadOffset]! |
+      (normalized.data[normalized.payloadOffset + 1]! << 8) |
+      (normalized.data[normalized.payloadOffset + 2]! << 16);
+    const reader = new XlsbBinaryReader(normalized.data, `cell record ${normalized.type}`);
+    reader.skip(minimumLength);
+    const style = styleTable.styles[styleIndex] ?? {};
+    let value = readCachedCellValue(
+      normalized.type,
+      reader,
+      sharedStrings,
+      "XLSB worksheet values"
+    );
+    if (typeof value === "number" && typeof style.numFmt === "string" && isDateFmt(style.numFmt)) {
+      value = excelToDate(value, date1904);
+    }
+    values[normalized.column] = value as CellValue;
+    hasValues = true;
+  }
+
+  const completed = finishRow();
+  if (completed) {
+    yield completed;
+  }
+}
+
 export function parseWorksheetTableRelationIds(bytes: Uint8Array): string[] {
   const relationIds: string[] = [];
   for (const record of iterateBiffRecords(bytes, "XLSB worksheet table references")) {
@@ -150,6 +237,8 @@ interface ArrayFormulaRange {
   lastColumn: number;
 }
 
+const rkFloatScratch = new DataView(new ArrayBuffer(8));
+
 export function parseWorksheetPart(
   worksheet: WorksheetData,
   bytes: Uint8Array,
@@ -176,7 +265,7 @@ export function parseWorksheetPart(
     unsupportedSettings.push("AutoFilter button positioned in the next column");
   }
   const unsupportedRecordTypes = new Set<number>();
-  const formulaGroups: ParsedFormulaGroup[] = [];
+  const formulaGroups = new Map<string, ParsedFormulaGroup>();
   for (const record of iterateBiffRecords(bytes, `worksheet ${getSheetName(worksheet)}`)) {
     if (pendingIsoProtection && record.type !== XlsbRecordType.SheetProtection) {
       throw new XlsbParseError(
@@ -195,9 +284,8 @@ export function parseWorksheetPart(
         pendingFormula = undefined;
         continue;
       }
-      formulaGroups.push(
-        parseFormulaGroup(record.type, record.data, pendingFormula, formulaContext)
-      );
+      const group = parseFormulaGroup(record.type, record.data, pendingFormula, formulaContext);
+      formulaGroups.set(group.masterAddress, group);
       pendingFormula = undefined;
       continue;
     }
@@ -345,7 +433,9 @@ export function parseWorksheetPart(
       worksheet,
       currentRow,
       normalized.type,
+      normalized.column,
       normalized.data,
+      normalized.payloadOffset,
       sharedStrings,
       styleTable,
       date1904,
@@ -946,18 +1036,21 @@ function parseCell(
   worksheet: WorksheetData,
   rowIndex: number,
   recordType: number,
+  columnIndex: number,
   data: Uint8Array,
+  payloadOffset: number,
   sharedStrings: readonly XlsbSharedStringValue[],
   styleTable: XlsbStyleTable,
   date1904: boolean,
   formulaContext: XlsbFormulaContext,
   options: XlsbWorksheetReadOptions,
-  formulaGroups: readonly ParsedFormulaGroup[]
+  formulaGroups: ReadonlyMap<string, ParsedFormulaGroup>
 ): ParsedCellResult {
-  const reader = new XlsbBinaryReader(data, `cell record ${recordType}`);
-  const columnIndex = reader.u32();
-  const styleIndex = reader.u24();
-  reader.u8();
+  if (data.length < payloadOffset + 4) {
+    throw new XlsbParseError(`cell record ${recordType}`, "cell header is truncated");
+  }
+  const styleIndex =
+    data[payloadOffset]! | (data[payloadOffset + 1]! << 8) | (data[payloadOffset + 2]! << 16);
   if (options.maxCols !== undefined && columnIndex >= options.maxCols) {
     return { cachedFormula: false };
   }
@@ -967,99 +1060,73 @@ function parseCell(
 
   const style = styleTable.styles[styleIndex] ?? {};
   const cell = getCell(worksheet, rowIndex + 1, columnIndex + 1);
-  if (Object.keys(style).length > 0) {
+  if (styleTable.nonEmptyStyles?.[styleIndex] ?? Object.keys(style).length > 0) {
     cellSetStyle(cell, style);
   }
+  if (recordType === XlsbRecordType.CellBlank) {
+    return { cachedFormula: false };
+  }
 
-  let value: unknown = null;
-  switch (recordType) {
-    case XlsbRecordType.CellBlank:
-      return { cachedFormula: false };
-    case XlsbRecordType.CellRk:
-      value = decodeRk(reader.u32());
-      break;
-    case XlsbRecordType.CellError:
-      value = decodeError(reader.u8());
-      break;
-    case XlsbRecordType.CellBool:
-      value = reader.u8() !== 0;
-      break;
-    case XlsbRecordType.CellReal:
-      value = reader.f64();
-      break;
-    case XlsbRecordType.CellSt:
-      value = reader.wideString();
-      break;
-    case XlsbRecordType.CellIsst: {
-      const index = reader.u32();
-      if (index >= sharedStrings.length) {
-        throw new XlsbParseError(
-          `worksheet ${getSheetName(worksheet)}`,
-          `shared-string index ${index} is outside the table of ${sharedStrings.length} strings`
-        );
-      }
-      value = sharedStrings[index]!;
-      break;
+  const reader = new XlsbBinaryReader(data, `cell record ${recordType}`);
+  reader.skip(payloadOffset + 4);
+  const isFormula =
+    recordType >= XlsbRecordType.FmlaString && recordType <= XlsbRecordType.FmlaError;
+  const formulaMode = options.formulas ?? "preserve";
+  if (isFormula && formulaMode === "error") {
+    throw new ExcelNotSupportedError(
+      "Read XLSB formula",
+      'BIFF12 stores formulas as token arrays; use formulas: "preserve" or formulas: "cached"'
+    );
+  }
+  let value = readCachedCellValue(
+    recordType,
+    reader,
+    sharedStrings,
+    `worksheet ${getSheetName(worksheet)}`
+  );
+  if (isFormula) {
+    if (typeof value === "number" && typeof style.numFmt === "string" && isDateFmt(style.numFmt)) {
+      value = excelToDate(value, date1904);
     }
-    case XlsbRecordType.FmlaString:
-    case XlsbRecordType.FmlaNum:
-    case XlsbRecordType.FmlaBool:
-    case XlsbRecordType.FmlaError: {
-      const formulaMode = options.formulas ?? "preserve";
-      if (formulaMode === "error") {
-        throw new ExcelNotSupportedError(
-          "Read XLSB formula",
-          'BIFF12 stores formulas as token arrays; use formulas: "preserve" or formulas: "cached"'
-        );
-      }
-      value = readFormulaResult(recordType, reader);
-      if (
-        typeof value === "number" &&
-        typeof style.numFmt === "string" &&
-        isDateFmt(style.numFmt)
-      ) {
-        value = excelToDate(value, date1904);
-      }
-      if (formulaMode === "preserve") {
-        try {
-          const parsed = parseCellFormulaValue(reader, cell.address, formulaContext);
-          if (typeof parsed === "string") {
-            cellSetValue(cell, { formula: parsed, result: value as never });
-            return { cachedFormula: false };
-          }
-          const referencedMaster = colCache.encodeAddress(parsed.row + 1, parsed.column + 1);
-          const group = formulaGroups.find(
-            candidate =>
-              candidate.masterAddress === referencedMaster &&
-              formulaGroupContains(candidate, rowIndex, columnIndex)
+    if (formulaMode === "preserve") {
+      try {
+        const parsed = parseCellFormulaValue(reader, cell.address, formulaContext);
+        if (typeof parsed === "string") {
+          cellSetValue(cell, { formula: parsed, result: value as never });
+          return { cachedFormula: false };
+        }
+        const referencedMaster = colCache.encodeAddress(parsed.row + 1, parsed.column + 1);
+        const candidate = formulaGroups.get(referencedMaster);
+        const group =
+          candidate && formulaGroupContains(candidate, rowIndex, columnIndex)
+            ? candidate
+            : undefined;
+        if (group?.type === "shared") {
+          cellSetValue(cell, { sharedFormula: group.masterAddress, result: value as never });
+          return { cachedFormula: false };
+        }
+        cellSetValue(cell, value as never);
+        if (group?.type === "array") {
+          return { cachedFormula: false };
+        }
+        if (parsed.row !== rowIndex || parsed.column !== columnIndex) {
+          throw new XlsbParseError(
+            `formula at ${cell.address}`,
+            `PtgExp references unknown formula master ${referencedMaster}`
           );
-          if (group?.type === "shared") {
-            cellSetValue(cell, { sharedFormula: group.masterAddress, result: value as never });
-            return { cachedFormula: false };
-          }
-          cellSetValue(cell, value as never);
-          if (group?.type === "array") {
-            return { cachedFormula: false };
-          }
-          if (parsed.row !== rowIndex || parsed.column !== columnIndex) {
-            throw new XlsbParseError(
-              `formula at ${cell.address}`,
-              `PtgExp references unknown formula master ${referencedMaster}`
-            );
-          }
-          return {
-            cachedFormula: false,
-            pendingFormula: { cell, result: value, reference: parsed }
-          };
-        } catch (error) {
-          if (!(error instanceof ExcelNotSupportedError)) {
-            throw error;
-          }
+        }
+        return {
+          cachedFormula: false,
+          pendingFormula: { cell, result: value, reference: parsed }
+        };
+      } catch (error) {
+        if (!(error instanceof ExcelNotSupportedError)) {
+          throw error;
         }
       }
-      cellSetValue(cell, value as never);
-      return { cachedFormula: true };
     }
+    cellSetValue(cell, value as never);
+    return { cachedFormula: true };
   }
 
   if (typeof value === "number" && typeof style.numFmt === "string" && isDateFmt(style.numFmt)) {
@@ -1067,8 +1134,45 @@ function parseCell(
   }
   cellSetValue(cell, value as never);
   return {
-    cachedFormula: recordType >= XlsbRecordType.FmlaString && recordType <= XlsbRecordType.FmlaError
+    cachedFormula: false
   };
+}
+
+function readCachedCellValue(
+  recordType: number,
+  reader: XlsbBinaryReader,
+  sharedStrings: readonly XlsbSharedStringValue[],
+  context: string
+): unknown {
+  switch (recordType) {
+    case XlsbRecordType.CellRk:
+      return decodeRk(reader.u32());
+    case XlsbRecordType.CellError:
+      return decodeError(reader.u8());
+    case XlsbRecordType.CellBool:
+      return reader.u8() !== 0;
+    case XlsbRecordType.CellReal:
+      return reader.f64();
+    case XlsbRecordType.CellSt:
+      return reader.wideString();
+    case XlsbRecordType.CellIsst: {
+      const index = reader.u32();
+      if (index >= sharedStrings.length) {
+        throw new XlsbParseError(
+          context,
+          `shared-string index ${index} is outside the table of ${sharedStrings.length} strings`
+        );
+      }
+      return sharedStrings[index]!;
+    }
+    case XlsbRecordType.FmlaString:
+    case XlsbRecordType.FmlaNum:
+    case XlsbRecordType.FmlaBool:
+    case XlsbRecordType.FmlaError:
+      return readFormulaResult(recordType, reader);
+    default:
+      throw new XlsbParseError("XLSB worksheet", `unsupported value record ${recordType}`);
+  }
 }
 
 function parseFormulaGroup(
@@ -1222,7 +1326,7 @@ function normalizeCellRecord(
   type: number,
   data: Uint8Array,
   previousColumn: number
-): { type: number; data: Uint8Array; column: number } {
+): { type: number; data: Uint8Array; column: number; payloadOffset: number } {
   if (type <= XlsbRecordType.FmlaError) {
     if (data.length < 4) {
       throw new XlsbParseError("worksheet cell", "long cell record is missing its column index");
@@ -1230,7 +1334,8 @@ function normalizeCellRecord(
     return {
       type,
       data,
-      column: new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true)
+      column: (data[0]! | (data[1]! << 8) | (data[2]! << 16) | (data[3]! << 24)) >>> 0,
+      payloadOffset: 4
     };
   }
   const longTypes: Record<number, number> = {
@@ -1243,10 +1348,7 @@ function normalizeCellRecord(
     [XlsbRecordType.ShortIsst]: XlsbRecordType.CellIsst
   };
   const column = previousColumn + 1;
-  const expanded = new Uint8Array(data.length + 4);
-  new DataView(expanded.buffer).setUint32(0, column, true);
-  expanded.set(data, 4);
-  return { type: longTypes[type]!, data: expanded, column };
+  return { type: longTypes[type]!, data, column, payloadOffset: 0 };
 }
 
 function decodeRk(encoded: number): number {
@@ -1256,9 +1358,8 @@ function decodeRk(encoded: number): number {
   if (integer) {
     value = encoded >> 2;
   } else {
-    const bytes = new Uint8Array(8);
-    new DataView(bytes.buffer).setUint32(4, encoded & 0xfffffffc, true);
-    value = new DataView(bytes.buffer).getFloat64(0, true);
+    rkFloatScratch.setUint32(4, encoded & 0xfffffffc, true);
+    value = rkFloatScratch.getFloat64(0, true);
   }
   return dividedByHundred ? value / 100 : value;
 }

@@ -53,6 +53,7 @@ export interface InternalWorksheetOptions {
   hyperlinks?: "cache" | "emit" | "ignore";
   styles?: "cache" | "ignore";
   entries?: "emit" | "ignore";
+  blankCells?: "keep" | "skip";
 }
 
 /**
@@ -142,6 +143,8 @@ export interface WorkbookReaderOptions {
   hyperlinks?: "cache" | "emit" | "ignore";
   styles?: "cache" | "ignore";
   entries?: "emit" | "ignore";
+  /** Keep value-less cells (default), or skip them before row materialization. */
+  blankCells?: "keep" | "skip";
   /**
    * Maximum total bytes to buffer for worksheets that arrive before
    * workbook metadata / shared strings are ready.
@@ -187,6 +190,7 @@ export abstract class WorkbookReaderBase<
     hyperlinks: "cache" | "emit" | "ignore";
     styles: "cache" | "ignore";
     entries: "emit" | "ignore";
+    blankCells: "keep" | "skip";
   };
   styles: StylesXform;
   stream?: Readable;
@@ -244,6 +248,7 @@ export abstract class WorkbookReaderBase<
       hyperlinks: "ignore",
       styles: "ignore",
       entries: "ignore",
+      blankCells: "keep",
       ...options
     };
 
@@ -850,7 +855,8 @@ export const WorkbookReaderOptionsSchema = {
   sharedStrings: ["cache", "emit", "ignore"],
   hyperlinks: ["cache", "emit", "ignore"],
   styles: ["cache", "ignore"],
-  entries: ["emit", "ignore"]
+  entries: ["emit", "ignore"],
+  blankCells: ["keep", "skip"]
 } as const;
 
 // ============================================================================

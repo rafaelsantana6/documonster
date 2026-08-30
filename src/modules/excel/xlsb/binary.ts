@@ -1,5 +1,5 @@
 import { XlsbParseError } from "@excel/errors";
-import { concatUint8Arrays, decodeBytesToString } from "@utils/binary";
+import { decodeBytesToString } from "@utils/binary";
 
 export interface BiffRecord {
   type: number;
@@ -10,11 +10,14 @@ export interface BiffRecord {
 /** Bounds-checked cursor over a single BIFF12 record payload. */
 export class XlsbBinaryReader {
   private offset = 0;
+  private readonly dataView: DataView;
 
   constructor(
     private readonly bytes: Uint8Array,
     private readonly context: string
-  ) {}
+  ) {
+    this.dataView = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
 
   get remaining(): number {
     return this.bytes.length - this.offset;
@@ -36,14 +39,14 @@ export class XlsbBinaryReader {
 
   u16(): number {
     this.require(2);
-    const value = this.view().getUint16(this.offset, true);
+    const value = this.dataView.getUint16(this.offset, true);
     this.offset += 2;
     return value;
   }
 
   i16(): number {
     this.require(2);
-    const value = this.view().getInt16(this.offset, true);
+    const value = this.dataView.getInt16(this.offset, true);
     this.offset += 2;
     return value;
   }
@@ -60,21 +63,21 @@ export class XlsbBinaryReader {
 
   u32(): number {
     this.require(4);
-    const value = this.view().getUint32(this.offset, true);
+    const value = this.dataView.getUint32(this.offset, true);
     this.offset += 4;
     return value;
   }
 
   i32(): number {
     this.require(4);
-    const value = this.view().getInt32(this.offset, true);
+    const value = this.dataView.getInt32(this.offset, true);
     this.offset += 4;
     return value;
   }
 
   f64(): number {
     this.require(8);
-    const value = this.view().getFloat64(this.offset, true);
+    const value = this.dataView.getFloat64(this.offset, true);
     this.offset += 8;
     return value;
   }
@@ -107,10 +110,6 @@ export class XlsbBinaryReader {
         `truncated record at byte ${this.offset}: need ${length} bytes, have ${this.remaining}`
       );
     }
-  }
-
-  private view(): DataView {
-    return new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength);
   }
 }
 
@@ -175,12 +174,12 @@ function readVarUInt(
 
 /** Mutable binary sink used while producing one BIFF12 part. */
 export interface XlsbBinaryWriter {
-  chunks: Uint8Array[];
+  bytes: Uint8Array;
   length: number;
 }
 
 export function createBinaryWriter(): XlsbBinaryWriter {
-  return { chunks: [], length: 0 };
+  return { bytes: new Uint8Array(256), length: 0 };
 }
 
 export function writeRecord(
@@ -188,13 +187,23 @@ export function writeRecord(
   type: number,
   payload: Uint8Array = new Uint8Array(0)
 ): void {
-  writeChunk(writer, encodeVarUInt(type, 2));
-  writeChunk(writer, encodeVarUInt(payload.length, 4));
-  writeChunk(writer, payload);
+  const headerLength = varUIntLength(type, 2) + varUIntLength(payload.length, 4);
+  ensureCapacity(writer, headerLength + payload.length);
+  writeVarUInt(writer, type);
+  writeVarUInt(writer, payload.length);
+  writer.bytes.set(payload, writer.length);
+  writer.length += payload.length;
 }
 
 export function finishBinaryWriter(writer: XlsbBinaryWriter): Uint8Array {
-  return concatUint8Arrays(writer.chunks, writer.length);
+  return writer.bytes.slice(0, writer.length);
+}
+
+/** Append already framed BIFF12 records to a writer. */
+export function appendBinaryBytes(writer: XlsbBinaryWriter, bytes: Uint8Array): void {
+  ensureCapacity(writer, bytes.length);
+  writer.bytes.set(bytes, writer.length);
+  writer.length += bytes.length;
 }
 
 export function encodeWideString(value: string): Uint8Array {
@@ -212,16 +221,37 @@ export function createPayload(length: number): { bytes: Uint8Array; view: DataVi
   return { bytes, view: new DataView(bytes.buffer) };
 }
 
-function writeChunk(writer: XlsbBinaryWriter, chunk: Uint8Array): void {
-  writer.chunks.push(chunk);
-  writer.length += chunk.length;
+function ensureCapacity(writer: XlsbBinaryWriter, additionalLength: number): void {
+  const requiredLength = writer.length + additionalLength;
+  if (requiredLength <= writer.bytes.length) {
+    return;
+  }
+  let capacity = writer.bytes.length;
+  while (capacity < requiredLength) {
+    capacity *= 2;
+  }
+  const expanded = new Uint8Array(capacity);
+  expanded.set(writer.bytes.subarray(0, writer.length));
+  writer.bytes = expanded;
 }
 
-function encodeVarUInt(value: number, maxBytes: number): Uint8Array {
+function varUIntLength(value: number, maxBytes: number): number {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new RangeError(`BIFF12 variable integer must be a non-negative safe integer: ${value}`);
   }
-  const bytes: number[] = [];
+  let length = 1;
+  let remaining = value;
+  while (remaining >= 128) {
+    remaining = Math.floor(remaining / 128);
+    length++;
+  }
+  if (length > maxBytes) {
+    throw new RangeError(`BIFF12 variable integer ${value} exceeds ${maxBytes} bytes`);
+  }
+  return length;
+}
+
+function writeVarUInt(writer: XlsbBinaryWriter, value: number): void {
   let remaining = value;
   do {
     let byte = remaining % 128;
@@ -229,10 +259,6 @@ function encodeVarUInt(value: number, maxBytes: number): Uint8Array {
     if (remaining > 0) {
       byte |= 0x80;
     }
-    bytes.push(byte);
-  } while (remaining > 0 && bytes.length < maxBytes);
-  if (remaining > 0) {
-    throw new RangeError(`BIFF12 variable integer ${value} exceeds ${maxBytes} bytes`);
-  }
-  return new Uint8Array(bytes);
+    writer.bytes[writer.length++] = byte;
+  } while (remaining > 0);
 }

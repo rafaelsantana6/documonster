@@ -17,6 +17,7 @@
  */
 export { WorkbookWriter } from "@excel/stream/workbook-writer";
 export { WorkbookReader } from "@excel/stream/workbook-reader";
+export { readRows } from "@excel/stream/value-reader";
 
 // --- streaming cell handle operations (operate on a `CellData`) ---
 export {
@@ -62,6 +63,7 @@ export type {
   Medium
 } from "@excel/stream/workbook-writer";
 export type { WorkbookReaderInput } from "@excel/stream/workbook-reader";
+export type { WorkbookValueReadOptions, WorkbookValueRow } from "@excel/stream/value-reader";
 export type {
   WorkbookReaderOptions,
   ParseEvent,

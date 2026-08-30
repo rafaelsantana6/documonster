@@ -388,17 +388,29 @@ class WorksheetReader extends EventEmitter {
 
           case "row":
             if (row) {
-              rangeExpandRow(this._dimensions, {
-                number: row.number,
-                dimensions: rowDimensions(row) ?? undefined
-              });
-              (worksheetEvents ||= []).push({ eventType: "row", value: row });
+              const dimensions = rowDimensions(row) ?? undefined;
+              const carriesRowProperties =
+                Object.keys(row.style).length > 0 ||
+                row.hidden ||
+                row.height !== undefined ||
+                row.customHeight ||
+                Boolean(row.outlineLevel) ||
+                row.dyDescent !== undefined;
+              if (options.blankCells !== "skip" || dimensions || carriesRowProperties) {
+                rangeExpandRow(this._dimensions, { number: row.number, dimensions });
+                (worksheetEvents ||= []).push({ eventType: "row", value: row });
+              }
             }
             row = null;
             break;
 
           case "c":
             if (row && c) {
+              if (options.blankCells === "skip" && !c.f && !c.v) {
+                c = null;
+                current = null;
+                break;
+              }
               const address = colCache.decodeAddress(c.ref);
               const cell = rowGetCell(row, address.col);
               if (c.s !== undefined) {

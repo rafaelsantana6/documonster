@@ -11,6 +11,11 @@ import {
   type XlsbStreamOptions,
   type XlsbWriteOptions
 } from "@excel/xlsb/package";
+import {
+  readXlsbValueRows,
+  type XlsbValueReadOptions,
+  type XlsbValueRow
+} from "@excel/xlsb/value-reader";
 import { createReadableFromAsyncIterable } from "@stream";
 import type { IReadable } from "@stream";
 
@@ -33,6 +38,14 @@ export function read(
   options?: XlsbReadOptions
 ): Promise<WorkbookData> {
   return readXlsb(workbook, data, options);
+}
+
+/** Iterate non-empty XLSB rows as cached values without materializing a workbook. */
+export function readRows(
+  data: Uint8Array | ArrayBuffer | ArrayBufferView | string,
+  options?: XlsbValueReadOptions
+): AsyncIterable<XlsbValueRow> {
+  return readXlsbValueRows(data, options);
 }
 
 /** Consume an XLSB byte source, then read it into `workbook`. */
@@ -63,3 +76,4 @@ export function toStream(workbook: WorkbookData, options: XlsbStreamOptions = {}
 }
 
 export type { XlsbReadOptions, XlsbStreamOptions, XlsbWriteOptions } from "@excel/xlsb/package";
+export type { XlsbValueReadOptions, XlsbValueRow } from "@excel/xlsb/value-reader";

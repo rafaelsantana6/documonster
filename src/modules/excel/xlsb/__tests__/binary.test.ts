@@ -1,5 +1,6 @@
 import { XlsbParseError } from "@excel/errors";
 import {
+  appendBinaryBytes,
   createBinaryWriter,
   finishBinaryWriter,
   iterateBiffRecords,
@@ -19,6 +20,20 @@ describe("BIFF12 record framing", () => {
       [7, 3],
       [617, 130]
     ]);
+  });
+
+  it("grows its contiguous buffer and appends framed records", () => {
+    const nested = createBinaryWriter();
+    writeRecord(nested, 7, Uint8Array.of(1, 2, 3));
+
+    const writer = createBinaryWriter();
+    writeRecord(writer, 617, new Uint8Array(1_024).fill(42));
+    appendBinaryBytes(writer, finishBinaryWriter(nested));
+
+    const records = [...iterateBiffRecords(finishBinaryWriter(writer), "test")];
+    expect(records).toHaveLength(2);
+    expect(records[0]?.data).toEqual(new Uint8Array(1_024).fill(42));
+    expect(records[1]?.data).toEqual(Uint8Array.of(1, 2, 3));
   });
 
   it("rejects truncated payloads instead of reading into the next record", () => {

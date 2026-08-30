@@ -5,6 +5,7 @@ import type { Readable } from "node:stream";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import {
   read,
+  readRows,
   readStream,
   toStream as toPortableStream,
   writeStream,
@@ -19,6 +20,7 @@ import {
   type XlsbStreamOptions,
   type XlsbWriteOptions
 } from "@excel/xlsb/package";
+import type { XlsbValueReadOptions, XlsbValueRow } from "@excel/xlsb/value-reader";
 
 /** Serialize a workbook to an XLSB `Buffer` without copying when possible. */
 export async function toBuffer(
@@ -52,6 +54,18 @@ export async function readFile(
   }
 }
 
+/** Node-only: iterate non-empty XLSB rows as cached values without materializing a workbook. */
+export async function* readRowsFile(
+  filename: string,
+  options?: XlsbValueReadOptions
+): AsyncGenerator<XlsbValueRow> {
+  try {
+    yield* readRows(await readFileBytes(filename), options);
+  } catch (cause) {
+    throw new ExcelFileError(filename, "read", undefined, { cause });
+  }
+}
+
 /** Node-only: write a workbook to an XLSB file path. */
 export async function writeFile(
   workbook: WorkbookData,
@@ -65,7 +79,7 @@ export async function writeFile(
   }
 }
 
-export { read, readStream, writeStream };
+export { read, readRows, readStream, writeStream };
 export type {
   XlsbInputStream,
   XlsbReadable,
@@ -74,3 +88,4 @@ export type {
   XlsbStreamOptions,
   XlsbWriteOptions
 };
+export type { XlsbValueReadOptions, XlsbValueRow } from "@excel/xlsb/value-reader";

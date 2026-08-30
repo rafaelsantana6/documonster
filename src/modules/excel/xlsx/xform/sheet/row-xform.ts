@@ -1,3 +1,4 @@
+import { Enums } from "@excel/core/enums";
 import { MaxItemsExceededError } from "@excel/errors";
 import type { Style } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
@@ -8,6 +9,8 @@ import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface RowXformOptions {
   maxItems?: number;
+  blankCells?: "keep" | "skip";
+  onSkipBlankCell?: () => void;
 }
 
 /**
@@ -41,6 +44,8 @@ interface RowModel {
 
 class RowXform extends BaseXform<RowModel> {
   declare private maxItems?: number;
+  declare private blankCells: "keep" | "skip";
+  declare private onSkipBlankCell?: () => void;
   declare public map: Record<string, BaseXform>;
   declare public parser?: BaseXform;
   declare private numRowsSeen: number;
@@ -50,6 +55,8 @@ class RowXform extends BaseXform<RowModel> {
     super();
 
     this.maxItems = options && options.maxItems;
+    this.blankCells = options?.blankCells ?? "keep";
+    this.onSkipBlankCell = options?.onSkipBlankCell;
     this.map = {
       c: new CellXform()
     };
@@ -203,13 +210,34 @@ class RowXform extends BaseXform<RowModel> {
           this.lastCellCol += 1;
           cellModel.address = colCache.encodeAddress(this.model!.number, this.lastCellCol);
         }
-        this.model!.cells.push(cellModel);
+        const valueLess =
+          cellModel.type === Enums.ValueType.Null || cellModel.type === Enums.ValueType.Merge;
+        if (this.blankCells !== "skip" || !valueLess) {
+          this.model!.cells.push(cellModel);
+        } else {
+          this.onSkipBlankCell?.();
+        }
         if (this.maxItems && this.model!.cells.length > this.maxItems) {
           throw new MaxItemsExceededError("column", this.maxItems);
         }
         this.parser = undefined;
       }
       return true;
+    }
+    if (
+      name === "row" &&
+      this.blankCells === "skip" &&
+      this.model?.cells.length === 0 &&
+      this.model.styleId === undefined &&
+      !this.model.hidden &&
+      !this.model.bestFit &&
+      this.model.height === undefined &&
+      !this.model.customHeight &&
+      !this.model.outlineLevel &&
+      !this.model.collapsed &&
+      this.model.dyDescent === undefined
+    ) {
+      this.model = undefined;
     }
     return false;
   }

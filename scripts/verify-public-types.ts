@@ -174,6 +174,7 @@ const REPO_NODE_ONLY_NAMESPACE_MEMBERS = new Set([
   "Workbook.readFile",
   "Workbook.writeFile",
   "Xlsb.readFile",
+  "Xlsb.readRowsFile",
   "Xlsb.writeFile"
 ]);
 

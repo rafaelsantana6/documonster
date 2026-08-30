@@ -149,6 +149,7 @@ class WorkSheetXform extends BaseXform {
   declare public parser?: BaseXform;
   declare private namespaceAttributes?: Record<string, string>;
   declare private mcIgnorable?: string;
+  private skippedBlankCellCount = 0;
 
   static WORKSHEET_ATTRIBUTES = {
     xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -158,10 +159,15 @@ class WorkSheetXform extends BaseXform {
     "mc:Ignorable": "x14ac"
   };
 
-  constructor(options?: { maxRows?: number; maxCols?: number; ignoreNodes?: string[] }) {
+  constructor(options?: {
+    maxRows?: number;
+    maxCols?: number;
+    blankCells?: "keep" | "skip";
+    ignoreNodes?: string[];
+  }) {
     super();
 
-    const { maxRows, maxCols, ignoreNodes } = options || {};
+    const { maxRows, maxCols, blankCells, ignoreNodes } = options || {};
 
     this.ignoreNodes = ignoreNodes ?? [];
 
@@ -179,7 +185,11 @@ class WorkSheetXform extends BaseXform {
         tag: "sheetData",
         count: false,
         empty: true,
-        childXform: new RowXform({ maxItems: maxCols }),
+        childXform: new RowXform({
+          maxItems: maxCols,
+          blankCells,
+          onSkipBlankCell: () => this.skippedBlankCellCount++
+        }),
         maxItems: maxRows
       }),
       autoFilter: new AutoFilterXform(),
@@ -214,6 +224,10 @@ class WorkSheetXform extends BaseXform {
       extLst: new ExtLstXform(),
       ignoredErrors: new IgnoredErrorsXform()
     };
+  }
+
+  get skippedBlankCells(): number {
+    return this.skippedBlankCellCount;
   }
 
   prepare(model, options) {

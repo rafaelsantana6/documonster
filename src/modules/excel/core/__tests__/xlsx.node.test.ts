@@ -1,8 +1,9 @@
 import { ZipArchive } from "@archive/zip";
 import { cellFill, cellFont, cellGetValue, cellHyperlink, cellText } from "@excel/core/cell";
+import { rowGetValues } from "@excel/core/row";
 import { getWorksheets } from "@excel/core/workbook";
 import { addConditionalFormatting, getCell, getSheetName, rowGetCell } from "@excel/core/worksheet";
-import { Cell, Column, Workbook, Worksheet } from "@excel/index";
+import { Cell, Column, Stream, Workbook, Worksheet } from "@excel/index";
 import { WorkbookReader } from "@excel/stream/workbook-reader";
 import { PassThrough } from "@stream";
 import { describe, it, expect } from "vitest";
@@ -139,6 +140,55 @@ describe("XLSX", () => {
       const h = Cell.getValue(ws, "G1") as { text: string; hyperlink: string };
       expect(h.text).toBe("Google");
       expect(h.hyperlink).toBe("https://google.com");
+    });
+
+    it("skips value-less cells in memory and streaming readers when requested", async () => {
+      const source = Workbook.create();
+      const sheet = Workbook.addWorksheet(source, "Data");
+      Cell.setValue(sheet, "A1", "kept");
+      Cell.setStyle(sheet, "A1", { font: { bold: true } });
+      Cell.setStyle(sheet, "B1", { numFmt: "0.00" });
+      Cell.setValue(sheet, "C1", { formula: "1+1", result: 2 });
+      Cell.setValue(sheet, "D1", new Date("2026-08-29T00:00:00.000Z"));
+      for (let row = 2; row <= 502; row++) {
+        Cell.setStyle(sheet, `A${row}`, { numFmt: "0.00" });
+      }
+      const bytes = await Workbook.toBuffer(source);
+
+      const kept = Workbook.create();
+      await Workbook.read(kept, bytes);
+      expect(Cell.find(Workbook.getWorksheet(kept, "Data")!, "A502")).toBeDefined();
+
+      const skipped = Workbook.create();
+      await Workbook.read(skipped, bytes, { blankCells: "skip" });
+      const skippedSheet = Workbook.getWorksheet(skipped, "Data")!;
+      expect(Cell.getValue(skippedSheet, "A1")).toBe("kept");
+      expect(Cell.getStyle(skippedSheet, "A1").font).toMatchObject({ bold: true });
+      expect(Cell.find(skippedSheet, "B1")).toBeUndefined();
+      expect(Cell.find(skippedSheet, "A502")).toBeUndefined();
+      expect(Worksheet.rowCount(skippedSheet)).toBe(1);
+      await expect(Workbook.toBuffer(skipped)).rejects.toThrow(
+        "502 styled blank cell(s) skipped at read time"
+      );
+      await expect(Workbook.toBuffer(skipped, { unsupported: "ignore" })).resolves.toBeInstanceOf(
+        Uint8Array
+      );
+
+      const streamingRows: unknown[][] = [];
+      const reader = new WorkbookReader(bytes, { blankCells: "skip" });
+      for await (const worksheet of reader) {
+        for await (const row of worksheet) {
+          streamingRows.push(rowGetValues(row));
+        }
+      }
+      expect(streamingRows).toHaveLength(1);
+      expect(streamingRows[0]?.[0]).toBe("kept");
+
+      const valueRows: unknown[][] = [];
+      for await (const row of Stream.readRows(bytes)) {
+        valueRows.push(row.values);
+      }
+      expect(valueRows).toEqual([["kept", undefined, 2, new Date("2026-08-29T00:00:00.000Z")]]);
     });
 
     it("preserves styles through round-trip", async () => {

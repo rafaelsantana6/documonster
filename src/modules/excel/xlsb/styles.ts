@@ -131,6 +131,8 @@ interface ParsedNamedStyle {
 
 export interface XlsbStyleTable {
   styles: Partial<Style>[];
+  /** Precomputed style presence used by cell parsers on their hot path. */
+  nonEmptyStyles?: boolean[];
   namedStyles: NamedStyleEntry[];
   fonts: Partial<Font>[];
   numFmtIds: number[];
@@ -244,6 +246,7 @@ export function parseStyles(bytes: Uint8Array | undefined): XlsbStyleTable {
   if (!bytes) {
     return {
       styles: [{}],
+      nonEmptyStyles: [false],
       namedStyles: [],
       fonts: [DEFAULT_FONT],
       numFmtIds: [0],
@@ -376,6 +379,7 @@ export function parseStyles(bytes: Uint8Array | undefined): XlsbStyleTable {
   });
   return {
     styles,
+    nonEmptyStyles: styles.map(style => Object.keys(style).length > 0),
     namedStyles,
     fonts,
     numFmtIds: cellXfs.map(xf => xf.numFmtId),

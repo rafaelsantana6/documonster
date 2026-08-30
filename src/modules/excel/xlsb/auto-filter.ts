@@ -1,9 +1,11 @@
 import type { AutoFilterCriteria } from "@excel/core/worksheet-core";
 import { ExcelNotSupportedError, XlsbParseError } from "@excel/errors";
 import {
+  appendBinaryBytes,
   createBinaryWriter,
   createPayload,
   encodeWideString,
+  finishBinaryWriter,
   iterateBiffRecords,
   writeRecord,
   XlsbBinaryReader
@@ -246,8 +248,7 @@ export function writeAutoFilter(
         }
         writeFilterColumn(criteriaRecords, child);
       }
-      writer.chunks.push(...criteriaRecords.chunks);
-      writer.length += criteriaRecords.length;
+      appendBinaryBytes(writer, finishBinaryWriter(criteriaRecords));
     } catch (error) {
       if (unsupported !== "ignore") {
         throw error;
