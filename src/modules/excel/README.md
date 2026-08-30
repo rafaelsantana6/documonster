@@ -114,14 +114,26 @@ await Workbook.read(parsed, bytes); // autodetects XLSB
 for await (const chunk of Xlsb.toStream(workbook)) {
   // upload or persist chunk
 }
+
+// Allocation-light ETL projection: cached values, one non-empty row at a time.
+for await (const row of Xlsb.readRows(bytes)) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
 ```
 
 `XlsbReadOptions` controls base64 input, row and column limits, formula handling,
-and blank-cell materialization. `blankCells` defaults to `"keep"`, preserving
+blank-cell materialization, and source retention. `blankCells` defaults to `"keep"`, preserving
 value-less styled cells exactly as before. Use `blankCells: "skip"` for files
 with large formatted-but-empty regions: blank BIFF12 cell records are not
 materialized, so they do not extend physical row counts or retain their styles
 in memory. Value cells and their styles are unaffected.
+
+`sourceRetention` defaults to `"preserve"`, retaining the original package and a
+model snapshot so an unchanged workbook can be returned byte-for-byte. Read-only
+workloads that do not need later serialization can use `"discard"` to release
+that snapshot and reduce retained memory further. Fidelity counters remain: if
+the read skipped or downgraded anything, a later strict write still fails rather
+than silently losing it.
 
 Skipping styled blanks is an explicitly lossy model view. An unchanged loaded
 workbook still writes the original XLSB bytes byte-for-byte. After an edit, a
@@ -139,16 +151,30 @@ files with styled blank tails: it removes only value-less cells while retaining
 all value, formula, date, and styled-value records. The option is additive and
 opt-in; omitted or `"keep"` retains the historical behavior.
 
+The same `blankCells` semantics apply to XLSX reads and to
+`Stream.WorkbookReader`: value-less cells are omitted, value-cell styles remain,
+and otherwise-default empty rows disappear. Because XLSX has no whole-package
+byte passthrough, writing a workbook loaded this way throws with the skipped
+count unless `unsupported: "ignore"` explicitly accepts the lossy rebuild.
+
+For imports, validation, analytics, and CSV export, prefer `Stream.readRows`.
+It supports XLSX and XLSB, emits only cached values from non-empty rows, and
+never constructs the mutable Workbook/Worksheet/Row/Cell graph. This is the
+lowest-memory path; use `Workbook.read` when editing, style inspection, or a
+subsequent fidelity-preserving write is required.
+
 The explicit namespace exposes the complete format-specific IO surface:
 
 | Method                                        | Node.js  | Browser      | Purpose                                                    |
 | --------------------------------------------- | -------- | ------------ | ---------------------------------------------------------- |
 | `Xlsb.read(workbook, data, options?)`         | Yes      | Yes          | Read XLSB bytes or an optionally base64-encoded string.    |
+| `Xlsb.readRows(data, options?)`               | Yes      | Yes          | Iterate cached values without materializing a workbook.    |
 | `Xlsb.toBuffer(workbook, options?)`           | `Buffer` | `Uint8Array` | Serialize the workbook to XLSB bytes.                      |
 | `Xlsb.readStream(workbook, source, options?)` | Yes      | Yes          | Consume a sync or async iterable of byte chunks.           |
 | `Xlsb.writeStream(workbook, sink, options?)`  | Yes      | Yes          | Push an XLSB package to a backpressure-aware archive sink. |
 | `Xlsb.toStream(workbook, options?)`           | Yes      | Yes          | Return a pull-driven readable XLSB byte stream.            |
 | `Xlsb.readFile(workbook, path, options?)`     | Yes      | —            | Read an XLSB file path.                                    |
+| `Xlsb.readRowsFile(path, options?)`           | Yes      | —            | Iterate cached values from an XLSB file path.              |
 | `Xlsb.writeFile(workbook, path, options?)`    | Yes      | —            | Write an XLSB file path.                                   |
 
 The canonical `Workbook` methods accept `WorkbookReadOptions`,
@@ -171,10 +197,12 @@ writes instead of being silently discarded. An unchanged loaded workbook is
 returned byte-for-byte, including macros and opaque package parts.
 
 Maintainers can run `pnpm verify:xlsb-corpus` for the pinned Calamine, Apache
-POI, and `jsxlsb` interoperability corpus, and `pnpm benchmark:xlsb` for the
-same-workbook XLSX/XLSB IO comparison. Set
-`XLSB_BENCHMARK_TRAILING_BLANK_ROWS` to compare normal and
-`blankCells: "skip"` XLSB reads with a styled blank tail. The corpus also pins semantic probes for
+POI, and `jsxlsb` interoperability corpus, and `pnpm benchmark:excel` (or the
+compatibility alias `pnpm benchmark:xlsb`) for XLSX/XLSB IO. Set
+`EXCEL_BENCHMARK_TRAILING_BLANK_ROWS` to compare full-model, skipped-blank,
+discarded-source, and value-row reads with a styled blank tail. The benchmark
+reports latency, CPU time/utilization, throughput, peak RSS/heap/external/
+ArrayBuffer memory, retained memory, and p50/p95 distributions. The corpus also pins semantic probes for
 sheet names, dates and epochs, formulas, comments, hyperlinks, Unicode, merges,
 and one edited XLSB round-trip. Cache, offline, refresh, private-corpus, and
 benchmark sizing options are documented in
@@ -1354,6 +1382,21 @@ for await (const worksheet of reader) {
   }
 }
 ```
+
+When only row values are needed, use the format-neutral projection. It detects
+XLSX/XLSB byte inputs (and file extensions on Node), returns formula cached
+results, skips empty rows, and keeps only the current row live:
+
+```typescript
+import { Stream } from "documonster/excel";
+
+for await (const row of Stream.readRows("large-file.xlsb")) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
+```
+
+`Stream.WorkbookReader` remains the richer XLSX-only reader for styled cell and
+row handles. Its `blankCells: "skip"` option avoids creating value-less cells.
 
 ### Streaming Writer
 

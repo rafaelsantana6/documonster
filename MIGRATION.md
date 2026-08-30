@@ -4,7 +4,7 @@ Breaking changes for `documonster` will be documented here as they occur.
 
 ## Unreleased
 
-### XLSB reads can opt out of materializing styled blank cells
+### Excel reads can trade editable fidelity for lower memory
 
 `XlsbReadOptions` and the canonical `WorkbookReadOptions` now accept
 `blankCells: "skip"`. It skips value-less BIFF12 cells and otherwise-default
@@ -13,6 +13,18 @@ The option is additive and defaults to `"keep"`, so existing reads are
 unchanged. An unchanged loaded XLSB still writes byte-for-byte; after an edit,
 strict writing reports the skipped count unless `unsupported: "ignore"` opts
 into dropping the blank-cell formatting.
+
+The same option now applies to XLSX and `Stream.WorkbookReader`. An XLSX loaded
+with skipped blanks must also use `unsupported: "ignore"` for a later lossy
+write. XLSB read-only workloads can additionally set
+`sourceRetention: "discard"` to avoid retaining the original bytes and model
+snapshot; the default remains `"preserve"`.
+
+`Stream.readRows(input, options?)` is a new format-neutral XLSX/XLSB projection
+for imports and transforms. It yields cached values from non-empty rows without
+constructing a mutable workbook. `Xlsb.readRows` and Node-only
+`Xlsb.readRowsFile` expose the XLSB-specific form. These APIs are additive;
+existing `Workbook.read` and `Stream.WorkbookReader` behavior is unchanged.
 
 ### `Pdf.fromExcel` now honors the worksheet's print settings (behavior change)
 

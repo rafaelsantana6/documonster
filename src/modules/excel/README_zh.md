@@ -113,9 +113,14 @@ await Workbook.read(parsed, bytes); // autodetects XLSB
 for await (const chunk of Xlsb.toStream(workbook)) {
   // upload or persist chunk
 }
+
+// 低分配 ETL 投影：每次只保留一个非空行，并返回公式缓存值。
+for await (const row of Xlsb.readRows(bytes)) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
 ```
 
-`XlsbReadOptions` 控制 base64 输入、行列限制、公式处理以及空单元格的实体化。
+`XlsbReadOptions` 控制 base64 输入、行列限制、公式处理、空单元格实体化以及源文件保留。
 `blankCells` 默认为 `"keep"`，与既有行为一样保留无值但带样式的单元格。对于包含
 大面积已格式化空白区域的文件，可以使用 `blankCells: "skip"`：空白 BIFF12 单元格
 记录不会进入内存模型，也不会扩大物理行数；带值单元格及其样式不受影响。
@@ -125,6 +130,10 @@ for await (const chunk of Xlsb.toStream(workbook)) {
 `unsupported: "ignore"` 才明确允许丢弃这些格式。`XlsbWriteOptions` 还控制 ZIP
 元数据，格式错误的 BIFF12 数据会抛出 `XlsbParseError`。
 
+`sourceRetention` 默认为 `"preserve"`，会保留原始包和模型快照，以便未修改的工作簿
+逐字节返回。只读任务如果不需要后续序列化，可设为 `"discard"`，进一步降低常驻内存。
+保真计数仍然保留：如果读取时跳过或降级了内容，之后的严格写入仍会失败，不会静默丢失。
+
 #### 不受信任工作簿的安全读取
 
 `maxRows` 和 `maxCols` 按固定的 BIFF12 物理坐标停止读取；如果事先不知道数据范围，
@@ -132,16 +141,27 @@ for await (const chunk of Xlsb.toStream(workbook)) {
 `blankCells: "skip"` 是更合适的内存优化：它只移除无值单元格，并保留所有值、公式、
 日期以及带值单元格的样式。该选项是新增的显式选择；省略或使用 `"keep"` 时保持历史行为。
 
+XLSX 读取和 `Stream.WorkbookReader` 也使用相同的 `blankCells` 语义：省略无值单元格、
+保留带值单元格的样式，并移除其余属性均为默认值的空行。XLSX 不支持整个包的逐字节
+直通，因此用该选项读取后再写入时会报告跳过数量；只有 `unsupported: "ignore"` 才允许
+有损重建。
+
+导入、校验、分析和 CSV 导出应优先使用 `Stream.readRows`。它同时支持 XLSX 与 XLSB，
+只输出非空行的缓存值，并且不构建可变的 Workbook/Worksheet/Row/Cell 对象图。这是最低
+内存路径；需要编辑、检查样式或进行保真写回时，应使用 `Workbook.read`。
+
 显式命名空间提供完整的格式专用 IO 接口：
 
 | 方法                                          | Node.js  | 浏览器       | 用途                                       |
 | --------------------------------------------- | -------- | ------------ | ------------------------------------------ |
 | `Xlsb.read(workbook, data, options?)`         | 是       | 是           | 读取 XLSB 字节或可选的 base64 编码字符串。 |
+| `Xlsb.readRows(data, options?)`               | 是       | 是           | 不实体化工作簿，逐行迭代缓存值。           |
 | `Xlsb.toBuffer(workbook, options?)`           | `Buffer` | `Uint8Array` | 将工作簿序列化为 XLSB 字节。               |
 | `Xlsb.readStream(workbook, source, options?)` | 是       | 是           | 消费同步或异步的字节块 iterable。          |
 | `Xlsb.writeStream(workbook, sink, options?)`  | 是       | 是           | 将 XLSB 包推送到支持背压的 archive sink。  |
 | `Xlsb.toStream(workbook, options?)`           | 是       | 是           | 返回由消费者拉取的 XLSB 可读字节流。       |
 | `Xlsb.readFile(workbook, path, options?)`     | 是       | —            | 读取 XLSB 文件路径。                       |
+| `Xlsb.readRowsFile(path, options?)`           | 是       | —            | 从 XLSB 文件路径逐行迭代缓存值。           |
 | `Xlsb.writeFile(workbook, path, options?)`    | 是       | —            | 写入 XLSB 文件路径。                       |
 
 规范的 `Workbook` 方法接受 `WorkbookReadOptions`、`WorkbookWriteOptions` 和
@@ -159,9 +179,10 @@ for await (const chunk of Xlsb.toStream(workbook)) {
 逐字节原样返回，包括宏及不透明包部件。
 
 维护者可运行 `pnpm verify:xlsb-corpus` 验证固定的 Calamine、Apache POI 与 `jsxlsb`
-互操作语料库，并运行 `pnpm benchmark:xlsb` 比较同一工作簿的 XLSX/XLSB IO。设置
-`XLSB_BENCHMARK_TRAILING_BLANK_ROWS` 可使用带样式空白尾部比较普通 XLSB 读取与
-`blankCells: "skip"` 读取。
+互操作语料库，并运行 `pnpm benchmark:excel`（或兼容别名 `pnpm benchmark:xlsb`）比较
+XLSX/XLSB IO。设置 `EXCEL_BENCHMARK_TRAILING_BLANK_ROWS` 可比较完整模型、跳过空白、
+丢弃源快照和逐行值读取。基准会报告延迟、CPU 时间/利用率、吞吐量、RSS/堆/外部/
+ArrayBuffer 峰值、常驻内存以及 p50/p95 分布。
 语料库还固定验证工作表名称、日期与日期系统、公式、备注、超链接、Unicode、合并单元格
 以及一次编辑后的 XLSB 往返。缓存、离线、刷新、私有语料库和基准规模选项记录在
 [`xlsb/README.md`](xlsb/README.md) 中。可运行的创建、写入、读取、编辑与验证示例见
@@ -1315,6 +1336,20 @@ for await (const worksheet of reader) {
   }
 }
 ```
+
+如果只需要行值，请使用格式无关的投影。它会检测 XLSX/XLSB 字节输入（Node.js 下也
+检测文件扩展名），返回公式缓存结果、跳过空行，并且每次只保留当前行：
+
+```typescript
+import { Stream } from "documonster/excel";
+
+for await (const row of Stream.readRows("large-file.xlsb")) {
+  console.log(row.sheetName, row.rowNumber, row.values);
+}
+```
+
+`Stream.WorkbookReader` 仍是功能更丰富、提供带样式单元格和行句柄的 XLSX 专用读取器；
+它也支持 `blankCells: "skip"`，避免创建无值单元格。
 
 ### 流式写入器
 

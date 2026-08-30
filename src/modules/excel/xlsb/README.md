@@ -14,7 +14,11 @@ records instead of XML.
   from the Excel core model. `auto-filter.ts` bridges the existing retained
   XLSX criteria XML to typed BIFF12 filter records.
 - `package.ts` resolves OOXML relationships, assembles/extracts ZIP entries,
-  applies document properties, and commits a parsed model atomically.
+  lazily extracts only required parts, releases consumed data, applies document
+  properties, and commits a parsed model atomically.
+- `value-reader.ts` and `worksheet-part.ts#iterateWorksheetValueRows` provide a
+  cached-value projection that avoids Workbook, Worksheet, Row, Cell, and cell-model
+  allocations. `Stream.readRows` uses the same projection.
 - `core/xlsb-io*` and `surface/xlsb*` provide the cross-platform `Xlsb`
   namespace. Only the Node surface exposes file-path methods.
 
@@ -38,6 +42,19 @@ otherwise-default row headers left behind by those cells. The skipped count is
 recorded: unchanged workbooks still use byte-for-byte passthrough, while edited
 strict writes fail unless `unsupported: "ignore"` explicitly permits the lost
 blank-cell formatting.
+
+`sourceRetention: "discard"` omits the original package and model snapshot after
+loading. This is useful for read-only full-model work: fidelity counters remain,
+but byte-exact unchanged passthrough is intentionally unavailable. A strict
+write still reports anything skipped during the read.
+
+For data pipelines that need values rather than an editable document,
+`Xlsb.readRows`, `Xlsb.readRowsFile`, and the format-neutral `Stream.readRows`
+yield sparse cached-value arrays one non-empty row at a time. They retain the compressed input
+bytes, shared metadata, and current decompressed worksheet, but not a mutable cell graph or model
+snapshot. Formula expressions and styles are
+deliberately not part of this projection; dates still use the workbook epoch and
+cell number format.
 
 An unchanged loaded XLSB is returned byte-for-byte, preserving macros and
 opaque package parts. Once the model is edited, strict writing rejects any
@@ -116,21 +133,23 @@ outside the current ZIP-based reader.
 
 ### XLSX/XLSB benchmark
 
-`pnpm benchmark:xlsb` builds one representative workbook for each format and
-reports median write/read time, retained heap delta, rows per second, output
-size, and XLSB-to-XLSX ratios. Both formats receive the same compression level,
-fixed ZIP timestamp, data, table, formulas, styles, note, views, and metadata.
+`pnpm benchmark:excel` (`pnpm benchmark:xlsb` remains an alias) builds one
+representative workbook for each format and reports latency, CPU time and
+utilization, throughput, sampled peak RSS/heap/external/ArrayBuffer memory,
+retained memory, and p50/p95 distributions. Both formats receive the same
+compression level, fixed ZIP timestamp, data, table, formulas, styles, note,
+views, and metadata.
 
 ```bash
-pnpm benchmark:xlsb
-XLSB_BENCHMARK_ROWS=50000 XLSB_BENCHMARK_RUNS=7 pnpm benchmark:xlsb
-XLSB_BENCHMARK_TRAILING_BLANK_ROWS=16000 pnpm benchmark:xlsb
+pnpm benchmark:excel
+EXCEL_BENCHMARK_ROWS=50000 EXCEL_BENCHMARK_RUNS=7 pnpm benchmark:excel
+EXCEL_BENCHMARK_TRAILING_BLANK_ROWS=16000 pnpm benchmark:excel
 ```
 
-When trailing blank rows are requested, the XLSB result includes both the
-default read statistics and `readSkipBlankCells` statistics. The generated
-cells carry styles but no values, matching the formatted tails produced by
-Excel.
+When trailing blank rows are requested, the result compares the default model,
+`blankCells: "skip"`, XLSB `sourceRetention: "discard"`, and cross-format
+value-row projection. The generated cells carry styles but no values, matching
+the formatted tails produced by Excel.
 
 The benchmark is diagnostic rather than a CI performance budget: machine load,
 runtime version, and garbage collection materially affect timings. Its JSON
